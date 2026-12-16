@@ -19,6 +19,8 @@ import (
 	"github.com/jtarleton/outpost/internal/gitx"
 	"github.com/jtarleton/outpost/internal/ops"
 	"github.com/jtarleton/outpost/internal/store"
+	"github.com/jtarleton/outpost/internal/target"
+	"github.com/jtarleton/outpost/internal/target/ddev"
 	"github.com/jtarleton/outpost/schema"
 )
 
@@ -31,6 +33,12 @@ Usage:
   outpostd status [--json]                    what's local: code, DB, files, warnings
   outpostd sources [--json] [--no-fetch] [NAME]
                                               each remote: latest backup, live commit, distance
+  outpostd pull --from NAME [--db] [--files] [--code] [--mode match|data-only]
+                [--backup KEY] [--no-sanitize] [--allow-incompatible-db] [--stash]
+                [--dry-run] [--yes]          bring a remote into local (snapshot first)
+  outpostd snapshots [--json]                 restorable local DB snapshots
+  outpostd undo [--snapshot ID] [--yes]       restore the snapshot the last pull took
+  outpostd history [--json] [--limit N]       what ran, and how it ended
   outpostd config validate [-f FILE]          check .outpost.yml (exit 1 on problems)
   outpostd config schema                      print the JSON Schema for .outpost.yml
   outpostd version
@@ -41,10 +49,13 @@ Commands other than config and version run only inside DDEV (IS_DDEV_PROJECT=tru
 // deps are the process's connections to the outside world, swapped in tests.
 type deps struct {
 	stdout, stderr io.Writer
+	stdin          io.Reader
+	interactive    bool // stdin is a terminal: may prompt
 	getenv         func(string) string
 	getwd          func() (string, error)
 	http           *http.Client
-	lister         func(context.Context, config.AWS) (backup.Lister, error)
+	backups        func(context.Context, config.AWS) (backup.Store, error)
+	target         func(root, docroot string) target.Target
 }
 
 func main() {
@@ -53,12 +64,14 @@ func main() {
 
 	clients := &backup.Clients{}
 	d := deps{
-		stdout: os.Stdout, stderr: os.Stderr,
-		getenv: os.Getenv, getwd: os.Getwd,
+		stdout: os.Stdout, stderr: os.Stderr, stdin: os.Stdin,
+		interactive: isTerminal(os.Stdin),
+		getenv:      os.Getenv, getwd: os.Getwd,
 		http: &http.Client{Timeout: 20 * time.Second},
-		lister: func(ctx context.Context, a config.AWS) (backup.Lister, error) {
+		backups: func(ctx context.Context, a config.AWS) (backup.Store, error) {
 			return clients.For(ctx, a)
 		},
+		target: func(root, docroot string) target.Target { return ddev.New(root, docroot) },
 	}
 	os.Exit(run(ctx, os.Args[1:], d))
 }
@@ -77,7 +90,7 @@ func run(ctx context.Context, args []string, d deps) int {
 		return 0
 	case "config":
 		return runConfig(args[1:], d)
-	case "status", "sources":
+	case "status", "sources", "pull", "undo", "snapshots", "history":
 		if d.getenv("IS_DDEV_PROJECT") != "true" {
 			fmt.Fprintln(d.stderr, "outpostd runs only inside a DDEV web container (IS_DDEV_PROJECT is not true); use `ddev outpost "+args[0]+"`")
 			return 1
@@ -88,10 +101,20 @@ func run(ctx context.Context, args []string, d deps) int {
 			return 1
 		}
 		defer closeApp()
-		if args[0] == "status" {
+		switch args[0] {
+		case "status":
 			return runStatus(ctx, app, args[1:], d)
+		case "sources":
+			return runSources(ctx, app, args[1:], d)
+		case "pull":
+			return runPull(ctx, app, args[1:], d)
+		case "undo":
+			return runUndo(ctx, app, args[1:], d)
+		case "snapshots":
+			return runSnapshots(app, args[1:], d)
+		default:
+			return runHistory(app, args[1:], d)
 		}
-		return runSources(ctx, app, args[1:], d)
 	default:
 		fmt.Fprintf(d.stderr, "unknown command %q\n\n%s", args[0], usage)
 		return 2
@@ -118,10 +141,11 @@ func openApp(d deps) (*ops.App, func(), error) {
 	}
 	app := &ops.App{
 		Cfg: cfg, Root: root, Store: st,
-		Git:    gitx.Git{Dir: root},
-		Getenv: d.getenv,
-		HTTP:   d.http,
-		Lister: d.lister,
+		Git:     gitx.Git{Dir: root},
+		Getenv:  d.getenv,
+		HTTP:    d.http,
+		Backups: d.backups,
+		Target:  d.target(root, cfg.Local.Docroot),
 	}
 	return app, func() { st.Close() }, nil
 }

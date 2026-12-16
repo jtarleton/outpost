@@ -53,6 +53,9 @@ CREATE TABLE IF NOT EXISTS snapshots (
     op_id       INTEGER REFERENCES ops(id),
     git_head    TEXT    NOT NULL DEFAULT '',
     git_branch  TEXT    NOT NULL DEFAULT '',
+    -- The local_db record describing what this snapshot holds, so undo can
+    -- put provenance back along with the data. NULL: unknown provenance.
+    local_db    TEXT,
     created_at  TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
     deleted_at  TEXT
 );

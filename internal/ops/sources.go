@@ -93,7 +93,7 @@ func (a *App) sourceView(ctx context.Context, src *config.Source, head string, f
 		if src.DB == nil {
 			return
 		}
-		l, err := a.Lister(ctx, src.AWS)
+		l, err := a.Backups(ctx, src.AWS)
 		if err != nil {
 			v.BackupErr = err.Error()
 			return

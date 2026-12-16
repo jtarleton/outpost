@@ -115,6 +115,9 @@ type fixture struct {
 	app     *App
 	root    string
 	commits []string // c0 (oldest) .. c3 (HEAD)
+	db      *fakeTarget
+	s3      *fakeS3
+	events  eventLog
 }
 
 const fixtureConfig = `
@@ -135,12 +138,6 @@ sources:
     version: []
 `
 
-type listerFunc func(ctx context.Context, bucket, prefix string) ([]backup.Object, error)
-
-func (f listerFunc) List(ctx context.Context, b, p string) ([]backup.Object, error) {
-	return f(ctx, b, p)
-}
-
 // newFixture: a repo with commits c0..c3 on main (HEAD = c3). GitHub says c1
 // went live two days before the backup and c2 an hour after it.
 func newFixture(t *testing.T) *fixture {
@@ -150,7 +147,10 @@ func newFixture(t *testing.T) *fixture {
 	}
 	root := t.TempDir()
 	gitRun(t, root, "init", "-q", "-b", "main")
-	f := &fixture{root: root}
+	f := &fixture{root: root, db: newFakeTarget(root), s3: newFakeS3()}
+	f.s3.put("prod/db/site-20261215T030000.sql.gz", backupTime.Add(-23*time.Hour), "-- older\n")
+	f.s3.put("prod/db/site-20261216T030000.sql.gz", backupTime.Add(40*time.Minute), prodDump)
+	os.WriteFile(filepath.Join(root, "s.sh"), []byte("#!/bin/sh\n"), 0o755)
 	for i := 0; i < 3; i++ {
 		f.commits = append(f.commits, gitCommit(t, root, fmt.Sprint("c", i)))
 	}
@@ -186,24 +186,19 @@ func newFixture(t *testing.T) *fixture {
 	}
 	t.Cleanup(func() { st.Close() })
 
-	env := map[string]string{probe.GitHubAPIEnv: gh.URL, "GITHUB_TOKEN": "t"}
+	env := map[string]string{probe.GitHubAPIEnv: gh.URL, "GITHUB_TOKEN": "ghtoken-secret", "IS_DDEV_PROJECT": "true"}
 	f.app = &App{
 		Cfg: cfg, Root: root, Store: st,
-		Git:    gitx.Git{Dir: root, Env: gitEnv},
-		Getenv: func(k string) string { return env[k] },
-		HTTP:   gh.Client(),
-		Lister: func(context.Context, config.AWS) (backup.Lister, error) {
-			return listerFunc(func(_ context.Context, bucket, prefix string) ([]backup.Object, error) {
-				return []backup.Object{
-					{Key: prefix + "site-20261215T030000.sql.gz", Size: 10, LastModified: backupTime.Add(-23 * time.Hour)},
-					{Key: prefix + "site-20261216T030000.sql.gz", Size: 20, LastModified: backupTime.Add(40 * time.Minute)},
-				}, nil
-			}), nil
-		},
+		Git:     gitx.Git{Dir: root, Env: gitEnv},
+		Getenv:  func(k string) string { return env[k] },
+		HTTP:    gh.Client(),
+		Backups: func(context.Context, config.AWS) (backup.Store, error) { return f.s3, nil },
+		Target:  f.db,
+		Emit:    f.events.add,
 	}
 	// The state dir is gitignored in real projects; mirror that.
 	os.WriteFile(filepath.Join(root, ".gitignore"), []byte(".ddev/outpost/\n"), 0o644)
-	gitRun(t, root, "add", ".gitignore")
+	gitRun(t, root, "add", ".gitignore", "s.sh")
 	f.commits = append(f.commits, gitCommit(t, root, "c3 (gitignore)"))
 	return f
 }
@@ -302,7 +297,7 @@ func TestSourcesOnlyAndUnknown(t *testing.T) {
 
 func TestSourcesReportsLaneFailuresInline(t *testing.T) {
 	f := newFixture(t)
-	f.app.Lister = func(context.Context, config.AWS) (backup.Lister, error) {
+	f.app.Backups = func(context.Context, config.AWS) (backup.Store, error) {
 		return nil, errors.New("no usable AWS credentials")
 	}
 	views, err := f.app.Sources(context.Background(), SourcesOptions{Only: "prod"})

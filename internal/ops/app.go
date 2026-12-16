@@ -14,6 +14,7 @@ import (
 	"github.com/jtarleton/outpost/internal/gitx"
 	"github.com/jtarleton/outpost/internal/probe"
 	"github.com/jtarleton/outpost/internal/store"
+	"github.com/jtarleton/outpost/internal/target"
 )
 
 // StateDir is where Outpost keeps its files, relative to the project root.
@@ -27,9 +28,29 @@ type App struct {
 	Git    gitx.Git
 	Getenv probe.Getenv
 	HTTP   *http.Client
-	// Lister returns the backup lister for a source's aws block.
-	Lister func(ctx context.Context, a config.AWS) (backup.Lister, error)
-	Now    func() time.Time
+	// Backups returns the object store for a source's aws block.
+	Backups func(ctx context.Context, a config.AWS) (backup.Store, error)
+	Target  target.Target
+	// Emit receives progress events (op.step, op.progress, op.log,
+	// op.finished). The daemon fans them out over SSE; the CLI prints them.
+	Emit Emitter
+	Now  func() time.Time
+}
+
+// Emitter receives one event.
+type Emitter func(name string, data any)
+
+func (a *App) emit(name string, data any) {
+	if a.Emit != nil {
+		a.Emit(name, data)
+	}
+}
+
+func (a *App) now() time.Time {
+	if a.Now != nil {
+		return a.Now()
+	}
+	return time.Now()
 }
 
 // StatePath joins a path under the state directory.

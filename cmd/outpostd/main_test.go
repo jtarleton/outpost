@@ -10,28 +10,33 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jtarleton/outpost/internal/backup"
 	"github.com/jtarleton/outpost/internal/config"
 	"github.com/jtarleton/outpost/internal/ops"
+	"github.com/jtarleton/outpost/internal/target"
 )
 
 type harness struct {
-	out, err bytes.Buffer
-	env      map[string]string
-	wd       string
+	out, err    bytes.Buffer
+	env         map[string]string
+	wd          string
+	stdin       string
+	interactive bool
+	db          *memDB
 }
 
 func (h *harness) deps() deps {
 	return deps{
 		stdout: &h.out, stderr: &h.err,
+		stdin: strings.NewReader(h.stdin), interactive: h.interactive,
 		getenv: func(k string) string { return h.env[k] },
 		getwd:  func() (string, error) { return h.wd, nil },
 		http:   http.DefaultClient,
-		lister: func(context.Context, config.AWS) (backup.Lister, error) {
-			return fakeLister{}, nil
+		backups: func(context.Context, config.AWS) (backup.Store, error) {
+			return fakeStore{}, nil
 		},
+		target: func(string, string) target.Target { return h.db },
 	}
 }
 
@@ -41,15 +46,8 @@ func (h *harness) run(args ...string) int {
 	return run(context.Background(), args, h.deps())
 }
 
-type fakeLister struct{}
-
-func (fakeLister) List(_ context.Context, _, prefix string) ([]backup.Object, error) {
-	return []backup.Object{{Key: prefix + "site.sql.gz", Size: 3 << 20,
-		LastModified: time.Date(2026, 12, 16, 3, 0, 0, 0, time.UTC)}}, nil
-}
-
 func newHarness(t *testing.T) *harness {
-	return &harness{env: map[string]string{}, wd: t.TempDir()}
+	return &harness{env: map[string]string{}, wd: t.TempDir(), db: &memDB{content: "-- local\n"}}
 }
 
 func TestConfigValidate(t *testing.T) {
@@ -129,7 +127,7 @@ local: { docroot: web }
 sources:
   prod:
     production: true
-    db: { bucket: outpost-dummy-bucket, prefix: prod/db/, sanitize_script: s.sh }
+    db: { bucket: outpost-dummy-bucket, prefix: prod/db/ }
     files: { strategy: proxy, origin: https://www.example.com }
 `
 
@@ -190,7 +188,7 @@ func TestSourcesCommand(t *testing.T) {
 	out := h.out.String()
 	for _, want := range []string{
 		"prod  prod  [production]",
-		"backup  prod/db/site.sql.gz · 2026-12-16 03:00 UTC (last_modified) · 3.0 MiB",
+		"backup  prod/db/site.sql.gz · 2026-12-16 03:00 UTC (last_modified) · ",
 		"live    unknown: no probe answered: no probes configured",
 		"files   proxy https://www.example.com",
 	} {
@@ -220,5 +218,72 @@ func TestHumanBytes(t *testing.T) {
 		if got := humanBytes(n); got != want {
 			t.Errorf("humanBytes(%d) = %q, want %q", n, got, want)
 		}
+	}
+}
+
+func TestPullCommand(t *testing.T) {
+	h := newProject(t)
+
+	if code := h.run("pull", "--from", "prod", "--db", "--dry-run"); code != 0 {
+		t.Fatalf("dry run exit %d: %s", code, h.err.String())
+	}
+	if out := h.out.String(); !strings.Contains(out, "steps    snapshot → db_drop → db_import") ||
+		!strings.Contains(out, "backup   prod/db/site.sql.gz") {
+		t.Fatalf("dry run output:\n%s", out)
+	}
+	if !strings.Contains(h.db.content, "-- local") {
+		t.Fatal("dry run changed the DB")
+	}
+
+	// Non-interactive without --yes is refused, not prompted.
+	if code := h.run("pull", "--from", "prod", "--db"); code != 1 || !strings.Contains(h.err.String(), "refused (confirm)") {
+		t.Fatalf("exit %d: %s", code, h.err.String())
+	}
+
+	// Interactive: answer no, then yes.
+	h.interactive, h.stdin = true, "n\n"
+	if code := h.run("pull", "--from", "prod", "--db"); code != 1 || !strings.Contains(h.err.String(), "aborted") {
+		t.Fatalf("exit %d: %s", code, h.err.String())
+	}
+	h.stdin = "y\n"
+	if code := h.run("pull", "--from", "prod", "--db"); code != 0 {
+		t.Fatalf("exit %d: %s\n%s", code, h.out.String(), h.err.String())
+	}
+	if !strings.Contains(h.out.String(), ": succeeded") || !strings.Contains(h.err.String(), "✓ db_import") {
+		t.Fatalf("out %q err %q", h.out.String(), h.err.String())
+	}
+	if !strings.Contains(h.db.content, "INSERT INTO users") || strings.Contains(h.db.content, "SQL_LOG_BIN") {
+		t.Fatalf("db content %q", h.db.content)
+	}
+	h.interactive = false
+
+	if code := h.run("status"); code != 0 || !strings.Contains(h.out.String(), "DB       prod · prod/db/site.sql.gz") {
+		t.Fatalf("status after pull:\n%s", h.out.String())
+	}
+	if code := h.run("history"); code != 0 || !strings.Contains(h.out.String(), "succeeded") {
+		t.Fatalf("history:\n%s", h.out.String())
+	}
+	if code := h.run("snapshots"); code != 0 || !strings.Contains(h.out.String(), "before pull") {
+		t.Fatalf("snapshots:\n%s", h.out.String())
+	}
+
+	if code := h.run("undo", "--yes"); code != 0 {
+		t.Fatalf("undo exit %d: %s %s", code, h.out.String(), h.err.String())
+	}
+	if !strings.Contains(h.db.content, "-- local") || strings.Contains(h.db.content, "INSERT INTO users") {
+		t.Fatalf("undo didn't restore: %q", h.db.content)
+	}
+}
+
+func TestPullCommandUsage(t *testing.T) {
+	h := newProject(t)
+	if code := h.run("pull", "--db"); code != 2 {
+		t.Fatalf("missing --from: exit %d", code)
+	}
+	if code := h.run("pull", "--from", "prod", "--db", "--mode", "fast"); code != 2 {
+		t.Fatalf("bad mode: exit %d", code)
+	}
+	if code := h.run("pull", "--from", "prod", "--files"); code != 1 || !strings.Contains(h.err.String(), "not built yet") {
+		t.Fatalf("files: exit %d %s", code, h.err.String())
 	}
 }

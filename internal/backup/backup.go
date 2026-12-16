@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"path"
 	"regexp"
 	"sort"
@@ -49,6 +50,14 @@ type Backup struct {
 // Lister lists objects under a prefix.
 type Lister interface {
 	List(ctx context.Context, bucket, prefix string) ([]Object, error)
+}
+
+// Store is everything a pull needs from object storage: list, prove access,
+// and stream one object. Read-only by construction.
+type Store interface {
+	Lister
+	Check(ctx context.Context, bucket, prefix string) error
+	Open(ctx context.Context, bucket, key string) (io.ReadCloser, int64, error)
 }
 
 // Rule is the compiled selection policy for one prefix.

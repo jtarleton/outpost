@@ -9,11 +9,18 @@ Design: [docs/design.md](docs/design.md).
 
 ## Status
 
-Phase 1, steps 1–3 of 8 done: **config and validation**, **version probes**,
-**read-only commands**.
+Phase 1, steps 1–4 of 8 done: **config and validation**, **version probes**,
+**read-only commands**, **DB pull with snapshot and undo**.
 
     outpostd status [--json]            what's local, plus code/DB mismatch warnings
     outpostd sources [--json] [NAME]    latest backup, commit live then and now, distance from HEAD
+    outpostd pull --from prod --db      snapshot → drop → stream-import → sanitize → drush deploy
+    outpostd undo / snapshots / history
+
+A DB pull streams S3 → gunzip → SQL filter (GTID, SQL_LOG_BIN, DEFINER) →
+mysql; no dump touches disk. Any failure between dropping the tables and
+sanitizing restores the snapshot automatically, so no unsanitized rows are
+left behind. A failed `drush deploy` leaves the site in maintenance mode.
 
     outpostd config validate [-f .outpost.yml]
     outpostd config schema > outpost.schema.json
@@ -30,6 +37,10 @@ passwords) and never echoes the value back. AWS access is by profile name only.
     internal/backup     list (S3) and pick database backups
     internal/gitx       state, fetch, short-SHA resolution, ahead/behind
     internal/store      SQLite state at .ddev/outpost/state.db
+    internal/plan       pure pull planning and failure decisions (tested over every input)
+    internal/sqlfilter  streaming mysqldump rewrite for Aurora → local
+    internal/target     where a pull lands; target/ddev runs mysql/drush in the web container
+    internal/lock       flock single-flight guard shared by CLI and daemon
     internal/ops        operations and read models shared by CLI and daemon
     schema              JSON Schema for .outpost.yml (embedded)
 
@@ -38,8 +49,10 @@ passwords) and never echoes the value back. AWS access is by profile name only.
     go vet ./... && go test -race ./...
     go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
 
-    # S3 integration tests need MinIO:
+    # Integration tests need MinIO and MySQL 8 (CI runs both):
+    docker run -d -p 3306:3306 -e MYSQL_ROOT_PASSWORD=root -e MYSQL_DATABASE=db \
+      -e MYSQL_USER=db -e MYSQL_PASSWORD=db mysql:8.0
     docker run -d -p 9000:9000 quay.io/minio/minio server /data
     OUTPOST_S3_ENDPOINT=http://127.0.0.1:9000 AWS_ACCESS_KEY_ID=minioadmin \
       AWS_SECRET_ACCESS_KEY=minioadmin AWS_REGION=us-east-1 \
-      go test -tags integration ./...
+      OUTPOST_TEST_MYSQL_HOST=127.0.0.1 go test -tags integration ./...
