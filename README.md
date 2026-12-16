@@ -9,7 +9,7 @@ Design: [docs/design.md](docs/design.md).
 
 ## Status
 
-Phase 1, step 1 of 8: **config and validation**.
+Phase 1, steps 1–2 of 8 done: **config and validation**, **version probes**.
 
     outpostd config validate [-f .outpost.yml]
     outpostd config schema > outpost.schema.json
@@ -22,6 +22,7 @@ passwords) and never echoes the value back. AWS access is by profile name only.
 
     cmd/outpostd        CLI + (later) daemon
     internal/config     load, defaults merge, strict decode, pure Validate
+    internal/probe      which commit is live (now, and at a backup time)
     schema              JSON Schema for .outpost.yml (embedded)
 
 ## Development
