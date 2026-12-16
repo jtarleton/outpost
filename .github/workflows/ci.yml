@@ -23,9 +23,13 @@ jobs:
         options: >-
           --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -proot"
           --health-interval 5s --health-timeout 3s --health-retries 20
+      s3mock:
+        # MinIO no longer publishes public images; S3Mock covers List/Get/Put.
+        image: adobe/s3mock:latest
+        ports: ["9090:9090"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
       - name: vet
@@ -34,22 +38,15 @@ jobs:
         run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
       - name: unit tests
         run: go test -race ./...
-      - name: start MinIO
-        # Service containers can't pass a command, and MinIO needs `server`.
+      - name: wait for S3Mock
         run: |
-          docker run -d --name minio -p 9000:9000 \
-            -e MINIO_ROOT_USER=minioadmin -e MINIO_ROOT_PASSWORD=minioadmin \
-            quay.io/minio/minio server /data
-          for i in $(seq 1 30); do
-            curl -fs http://127.0.0.1:9000/minio/health/live && exit 0
-            sleep 1
-          done
-          docker logs minio; exit 1
-      - name: integration tests (MinIO, MySQL 8)
+          for i in $(seq 1 60); do curl -fs -o /dev/null http://127.0.0.1:9090/ && exit 0; sleep 1; done
+          exit 1
+      - name: integration tests (S3Mock, MySQL 8)
         env:
           OUTPOST_TEST_MYSQL_HOST: 127.0.0.1
-          OUTPOST_S3_ENDPOINT: http://127.0.0.1:9000
-          AWS_ACCESS_KEY_ID: minioadmin
-          AWS_SECRET_ACCESS_KEY: minioadmin
+          OUTPOST_S3_ENDPOINT: http://127.0.0.1:9090
+          AWS_ACCESS_KEY_ID: test
+          AWS_SECRET_ACCESS_KEY: test
           AWS_REGION: us-east-1
         run: go test -race -tags integration ./...

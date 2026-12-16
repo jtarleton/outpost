@@ -18,16 +18,16 @@ import (
 	"github.com/jtarleton/outpost/internal/config"
 )
 
-// Run against MinIO:
+// Run against an S3-compatible server (CI uses Adobe S3Mock):
 //
-//	docker run -d -p 9000:9000 minio/minio server /data
-//	OUTPOST_S3_ENDPOINT=http://127.0.0.1:9000 AWS_ACCESS_KEY_ID=minioadmin \
-//	AWS_SECRET_ACCESS_KEY=minioadmin AWS_REGION=us-east-1 \
+//	docker run -d -p 9090:9090 adobe/s3mock
+//	OUTPOST_S3_ENDPOINT=http://127.0.0.1:9090 AWS_ACCESS_KEY_ID=test \
+//	AWS_SECRET_ACCESS_KEY=test AWS_REGION=us-east-1 \
 //	go test -tags integration ./internal/backup
-func minio(t *testing.T) (*S3, string) {
+func s3server(t *testing.T) (*S3, string) {
 	t.Helper()
 	if os.Getenv(EndpointEnv) == "" {
-		t.Skip(EndpointEnv + " not set; see the comment above for running MinIO")
+		t.Skip(EndpointEnv + " not set; see the comment above for running S3Mock")
 	}
 	ctx := context.Background()
 	s, err := NewS3(ctx, config.AWS{Region: "us-east-1"})
@@ -53,7 +53,7 @@ func put(t *testing.T, s *S3, bucket, key string, body []byte) {
 
 func TestS3ListFindOpen(t *testing.T) {
 	ctx := context.Background()
-	s, bucket := minio(t)
+	s, bucket := s3server(t)
 
 	put(t, s, bucket, "prod/db/site-20261215T030000.sql.gz", []byte("older"))
 	put(t, s, bucket, "prod/db/site-20261216T030000.sql.gz", []byte("newest dump"))
@@ -98,7 +98,7 @@ func TestS3ListFindOpen(t *testing.T) {
 
 func TestS3Errors(t *testing.T) {
 	ctx := context.Background()
-	s, _ := minio(t)
+	s, _ := s3server(t)
 	_, err := s.List(ctx, "outpost-no-such-bucket-x", "")
 	if err == nil || !strings.Contains(err.Error(), "bucket does not exist") {
 		t.Fatalf("got %v", err)

@@ -71,10 +71,10 @@ passwords) and never echoes the value back. AWS access is by profile name only.
     go vet ./... && go test -race ./...
     go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
 
-    # Integration tests need MinIO and MySQL 8 (CI runs both):
+    # Integration tests need an S3-compatible server and MySQL 8 (CI runs both):
     docker run -d -p 3306:3306 -e MYSQL_ROOT_PASSWORD=root -e MYSQL_DATABASE=db \
       -e MYSQL_USER=db -e MYSQL_PASSWORD=db mysql:8.0
-    docker run -d -p 9000:9000 quay.io/minio/minio server /data
-    OUTPOST_S3_ENDPOINT=http://127.0.0.1:9000 AWS_ACCESS_KEY_ID=minioadmin \
-      AWS_SECRET_ACCESS_KEY=minioadmin AWS_REGION=us-east-1 \
+    docker run -d -p 9090:9090 adobe/s3mock
+    OUTPOST_S3_ENDPOINT=http://127.0.0.1:9090 AWS_ACCESS_KEY_ID=test \
+      AWS_SECRET_ACCESS_KEY=test AWS_REGION=us-east-1 \
       OUTPOST_TEST_MYSQL_HOST=127.0.0.1 go test -tags integration ./...

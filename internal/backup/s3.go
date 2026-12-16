@@ -17,7 +17,7 @@ import (
 	"github.com/jtarleton/outpost/internal/config"
 )
 
-// EndpointEnv points the S3 client at an S3-compatible endpoint (MinIO in
+// EndpointEnv points the S3 client at an S3-compatible endpoint (S3Mock or MinIO in
 // integration tests) with path-style addressing.
 const EndpointEnv = "OUTPOST_S3_ENDPOINT"
 

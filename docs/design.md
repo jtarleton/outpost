@@ -54,7 +54,7 @@ internal/ops/            operations; audit; flock guard; emits events; no transp
 internal/events/         hub with ids + ring buffer + Last-Event-ID replay
 internal/api/            HTTP: bearer auth, token minting, CORS, JSON + SSE
 internal/client/         CLI -> daemon (falls back to in-process ops)
-test/integration/        MinIO + MySQL 8 via testcontainers-go (build tag `integration`)
+test/integration/        S3Mock + MySQL 8 via testcontainers-go (build tag `integration`)
 ```
 
 The `Target` interface (phase 4 adds k8s without touching ops):
@@ -252,7 +252,7 @@ Progress events are throttled to 4 per second. Log lines pass through a redactor
 ## 7. Testing
 
 - **Pure, table-driven tests:** config validation, version parsing, `backup.Select`, `probe.LiveAt`, `sqlfilter` (including 10 MB lines and DEFINER inside version comments), `plan.Build` and `plan.Next` with totality and purity, `mismatch`, and the redactor.
-- **Integration (`-tags integration`):** MinIO + MySQL 8 through testcontainers. Covers streaming an Aurora-style fixture dump (GTID, DEFINER views), the progress ratio, snapshot → undo, and failed-sanitize → auto-restore.
+- **Integration (`-tags integration`):** S3Mock + MySQL 8 through testcontainers. Covers streaming an Aurora-style fixture dump (GTID, DEFINER views), the progress ratio, snapshot → undo, and failed-sanitize → auto-restore.
 - **Throwaway DDEV project in CI:** worth it, but **nightly and on release tags only**, via `ddev/github-action-setup-ddev`. It's the only thing that tests the add-on install, the daemon under `web_extra_daemons`, port exposure and both architectures. Per-PR CI stays on `go vet`, `staticcheck`, `go test -race ./...` and the integration suite.
 
 ## 8. Open questions (need answers before step 4, the DB pull)
