@@ -17,6 +17,7 @@ import (
 //
 //	docker run -d -p 3306:3306 -e MYSQL_ROOT_PASSWORD=root -e MYSQL_DATABASE=db \
 //	  -e MYSQL_USER=db -e MYSQL_PASSWORD=db mysql:8.0
+//	mysql -h127.0.0.1 -uroot -proot -e "GRANT ALL ON *.* TO 'db'@'%'"   # as DDEV does
 //	OUTPOST_TEST_MYSQL_HOST=127.0.0.1 go test -tags integration ./internal/target/ddev
 func mysqlTarget(t *testing.T) *DDEV {
 	t.Helper()

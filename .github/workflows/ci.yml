@@ -42,6 +42,10 @@ jobs:
         run: |
           for i in $(seq 1 60); do curl -fs -o /dev/null http://127.0.0.1:9090/ && exit 0; sleep 1; done
           exit 1
+      - name: grant the db user what DDEV grants it
+        # DDEV's db user has ALL on *.*, which creating triggers and routines
+        # needs while binary logging is on. The stock mysql image grants less.
+        run: mysql -h 127.0.0.1 -uroot -proot -e "GRANT ALL ON *.* TO 'db'@'%'"
       - name: integration tests (S3Mock, MySQL 8)
         env:
           OUTPOST_TEST_MYSQL_HOST: 127.0.0.1
