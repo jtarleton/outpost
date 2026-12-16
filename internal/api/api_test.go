@@ -479,3 +479,22 @@ func TestShutdownRollsBackRunningPull(t *testing.T) {
 		t.Fatalf("db after shutdown = %q", e.db.DB())
 	}
 }
+
+func TestActorOf(t *testing.T) {
+	for _, tc := range []struct{ header, want string }{
+		{"", "api"},
+		{"drupal:admin", "api/drupal:admin"},
+		{"drupal:jane.doe@example.com", "api/drupal:jane.doe@example.com"},
+		{"has space", "api"},
+		{"bad\nline", "api"},
+		{strings.Repeat("x", 65), "api"},
+	} {
+		r := httptest.NewRequest("POST", "/api/pull", nil)
+		if tc.header != "" {
+			r.Header.Set(ActorHeader, tc.header)
+		}
+		if got := actorOf(r); got != tc.want {
+			t.Errorf("actorOf(%q) = %q, want %q", tc.header, got, tc.want)
+		}
+	}
+}

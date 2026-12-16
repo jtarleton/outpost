@@ -13,6 +13,10 @@ add-on exposes it on `https://<project>.ddev.site:8766`.
 - CORS admits only `https://$DDEV_HOSTNAME` and `https://$DDEV_HOSTNAME:8766`.
   Any other `Origin` gets a 403.
 
+A bearer-authenticated caller may send `X-Outpost-Actor: <name>` (letters,
+digits and `_.@:+-`, up to 64 characters). The op's actor is then
+`api/<name>` instead of `api`. The Drupal dashboard sends `drupal:<username>`.
+
 Errors are JSON: `{"error": {"code": "...", "message": "..."}}`. A refused
 operation returns **409**, with the refusal code as `error.code` and the full
 refusal under `refusal`. Nothing has changed when you get a 409.

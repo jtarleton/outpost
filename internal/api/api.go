@@ -15,6 +15,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -32,7 +33,21 @@ const (
 	maxBody        = 64 << 10
 	heartbeatEvery = 15 * time.Second
 	actor          = "api"
+	// ActorHeader lets a trusted (bearer-authenticated) caller such as the
+	// Drupal dashboard name the person behind a request, e.g. "drupal:admin".
+	ActorHeader = "X-Outpost-Actor"
 )
+
+var actorRe = regexp.MustCompile(`^[A-Za-z0-9_.@:+-]{1,64}$`)
+
+// actorOf is "api", or "api/<name>" when the caller sent a well-formed
+// X-Outpost-Actor. Malformed values are ignored rather than rejected.
+func actorOf(r *http.Request) string {
+	if v := r.Header.Get(ActorHeader); actorRe.MatchString(v) {
+		return actor + "/" + v
+	}
+	return actor
+}
 
 // Server serves the API. Build it with New.
 type Server struct {
@@ -270,7 +285,8 @@ func (s *Server) pull(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, pv)
 		return
 	}
-	s.start(w, func(ctx context.Context) (*store.Op, error) { return s.app.Pull(ctx, req, actor) })
+	who := actorOf(r)
+	s.start(w, func(ctx context.Context) (*store.Op, error) { return s.app.Pull(ctx, req, who) })
 }
 
 // UndoRequest is POST /api/undo's body.
@@ -285,12 +301,13 @@ func (s *Server) undo(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
+	who := actorOf(r)
 	if req.Code {
-		s.start(w, func(ctx context.Context) (*store.Op, error) { return s.app.UndoCode(ctx, req.Yes, actor) })
+		s.start(w, func(ctx context.Context) (*store.Op, error) { return s.app.UndoCode(ctx, req.Yes, who) })
 		return
 	}
 	s.start(w, func(ctx context.Context) (*store.Op, error) {
-		return s.app.Undo(ctx, ops.UndoOptions{SnapshotID: req.SnapshotID, Yes: req.Yes}, actor)
+		return s.app.Undo(ctx, ops.UndoOptions{SnapshotID: req.SnapshotID, Yes: req.Yes}, who)
 	})
 }
 
