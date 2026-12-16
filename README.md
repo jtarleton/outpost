@@ -9,14 +9,17 @@ Design: [docs/design.md](docs/design.md).
 
 ## Status
 
-Phase 1, steps 1–5 of 8 done: **config and validation**, **version probes**,
-**read-only commands**, **DB pull with snapshot and undo**, **files**.
+Phase 1, steps 1–6 of 8 done: **config and validation**, **version probes**,
+**read-only commands**, **DB pull with snapshot and undo**, **files**, **code**.
 
     outpostd status [--json]            what's local, plus code/DB mismatch warnings
     outpostd sources [--json] [NAME]    latest backup, commit live then and now, distance from HEAD
     outpostd pull --from prod --db      snapshot → drop → stream-import → sanitize → drush deploy
     outpostd pull --from prod --files   proxy (stage_file_proxy) or incremental S3 sync
-    outpostd undo / snapshots / history
+    outpostd pull --from prod --db --mode match
+                                        also check out the commit live when the backup was taken
+                                        (branch outpost/prod-<sha7>), then composer install
+    outpostd undo [--code] / snapshots / history
 
 A DB pull streams S3 → gunzip → SQL filter (GTID, SQL_LOG_BIN, DEFINER) →
 mysql; no dump touches disk. Any failure between dropping the tables and

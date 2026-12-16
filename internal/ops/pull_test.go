@@ -396,15 +396,6 @@ func TestPreview(t *testing.T) {
 	}
 }
 
-func TestLanesNotBuiltYet(t *testing.T) {
-	f := newFixture(t)
-	for _, r := range []plan.Request{{Source: "prod", Code: true, Yes: true}, {Source: "prod", Code: true, DB: true}} {
-		if _, err := f.app.Pull(context.Background(), r, "cli"); !errors.Is(err, ErrNotBuiltYet) {
-			t.Fatalf("%+v: %v", r, err)
-		}
-	}
-}
-
 func TestUndo(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()

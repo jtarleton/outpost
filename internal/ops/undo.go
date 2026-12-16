@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/jtarleton/outpost/internal/gitx"
 	"github.com/jtarleton/outpost/internal/lock"
 	"github.com/jtarleton/outpost/internal/plan"
 	"github.com/jtarleton/outpost/internal/store"
@@ -126,3 +127,77 @@ func (a *App) History(limit int) ([]store.Op, error) { return a.Store.Ops(limit)
 
 // Snapshots lists restorable snapshots.
 func (a *App) Snapshots() ([]store.Snapshot, error) { return a.Store.Snapshots() }
+
+// UndoCode puts the code back where the most recent code pull found it: the
+// previous branch (or detached commit), then composer install. Stashed
+// changes are not re-applied automatically, since that can conflict; the
+// note says how.
+func (a *App) UndoCode(ctx context.Context, yes bool, actor string) (*store.Op, error) {
+	if a.Getenv("IS_DDEV_PROJECT") != "true" {
+		return nil, &plan.Refusal{Code: plan.RefuseNotDDEV, Message: "Outpost only runs inside a DDEV project"}
+	}
+	l, err := lock.TryAcquire(a.lockPath())
+	if errors.Is(err, lock.ErrBusy) {
+		return nil, &plan.Refusal{Code: plan.RefuseBusy, Message: "another Outpost operation is running"}
+	} else if err != nil {
+		return nil, err
+	}
+	defer l.Release()
+
+	d, pullID, err := a.lastCheckout()
+	if err != nil {
+		return nil, err
+	}
+	if d == nil {
+		return nil, ErrNoCheckout
+	}
+	st, err := a.Git.State(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if st.Dirty {
+		return nil, &plan.Refusal{Code: plan.RefuseDirtyTree, Message: "working tree has uncommitted changes; commit or stash them first"}
+	}
+	back := d.PreviousBranch
+	if back == "" {
+		back = gitx.Short(d.PreviousHead) + " (detached)"
+	}
+	if !yes {
+		return nil, &plan.Refusal{Code: plan.RefuseConfirm,
+			Message: fmt.Sprintf("this checks out %s again (before pull op %d); confirm with --yes", back, pullID)}
+	}
+
+	steps := []plan.Step{plan.StepCodeCheckout, plan.StepComposer}
+	name, err := a.Store.UniqueOpName(fmt.Sprintf("undo-code-%d", pullID))
+	if err != nil {
+		return nil, err
+	}
+	reqJSON, _ := json.Marshal(map[string]any{"code": true, "pull_op": pullID})
+	planJSON, _ := json.Marshal(map[string]any{"steps": steps})
+	opID, err := a.Store.CreateOp(store.Op{Name: name, Kind: "undo", Actor: actor,
+		Request: reqJSON, Plan: planJSON, State: string(plan.StateRunning)})
+	if err != nil {
+		return nil, err
+	}
+	r := &run{a: a, opID: opID, opName: name}
+	r.log = newLineWriter(func(line string) { a.emit(EventLog, LogEvent{Op: name, Line: line}) }, a.secrets())
+	state, errMsg := r.execute(ctx, steps, func(ctx context.Context, step plan.Step) (any, error) {
+		switch step {
+		case plan.StepCodeCheckout:
+			if d.PreviousBranch != "" {
+				return map[string]any{"branch": d.PreviousBranch}, a.Git.CheckoutExisting(ctx, d.PreviousBranch)
+			}
+			return map[string]any{"sha": d.PreviousHead}, a.Git.CheckoutDetached(ctx, d.PreviousHead)
+		case plan.StepComposer:
+			return r.composer(ctx)
+		}
+		return nil, fmt.Errorf("unknown undo step %s", step)
+	})
+	if state == plan.StateSucceeded && d.Stash != "" {
+		a.emit(EventNote, fmt.Sprintf("changes stashed before that pull: `git stash apply %s`", gitx.Short(d.Stash)))
+	}
+	return a.finishOp(ctx, opID, name, actor, "undo", "code", state, errMsg, nil)
+}
+
+// ErrNoCheckout means no code pull has run.
+var ErrNoCheckout = errors.New("no code pull to undo")

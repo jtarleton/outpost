@@ -222,3 +222,61 @@ func TestShort(t *testing.T) {
 		t.Fatal("Short")
 	}
 }
+
+func TestStashAndCheckout(t *testing.T) {
+	ctx := context.Background()
+	g, dir := newRepo(t)
+	shas := []string{commit(t, g, dir, "f.txt", "1"), commit(t, g, dir, "f.txt", "2"), commit(t, g, dir, "f.txt", "3")}
+	writeFile := func(t *testing.T, dir, name, content string) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if ref, err := g.Stash(ctx, "nothing"); err != nil || ref != "" {
+		t.Fatalf("clean stash: %q %v", ref, err)
+	}
+	writeFile(t, g.Dir, "f.txt", "edited")
+	writeFile(t, g.Dir, "untracked.txt", "new")
+	ref, err := g.Stash(ctx, "outpost: before pull")
+	if err != nil || len(ref) != 40 {
+		t.Fatalf("stash: %q %v", ref, err)
+	}
+	if st, _ := g.State(ctx); st.Dirty {
+		t.Fatal("tree still dirty after stash")
+	}
+
+	if err := g.CheckoutBranch(ctx, "outpost/prod-"+Short(shas[0]), shas[0]); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := g.State(ctx)
+	if st.Branch != "outpost/prod-"+Short(shas[0]) || st.Head != shas[0] {
+		t.Fatalf("state = %+v", st)
+	}
+	// -B resets an existing branch.
+	if err := g.CheckoutBranch(ctx, "outpost/prod-"+Short(shas[0]), shas[1]); err != nil {
+		t.Fatal(err)
+	}
+	if g.BranchHead(ctx, "outpost/prod-"+Short(shas[0])) != shas[1] {
+		t.Fatal("branch not reset")
+	}
+	if err := g.CheckoutBranch(ctx, "bad..name", shas[0]); err == nil {
+		t.Fatal("invalid branch accepted")
+	}
+
+	if err := g.CheckoutDetached(ctx, shas[0]); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := g.State(ctx); !st.Detached || st.Head != shas[0] {
+		t.Fatalf("detached state = %+v", st)
+	}
+	if err := g.CheckoutExisting(ctx, "main"); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := g.State(ctx); st.Branch != "main" || st.Head != shas[2] {
+		t.Fatalf("back on main: %+v", st)
+	}
+	if g.BranchHead(ctx, "nope") != "" {
+		t.Fatal("missing branch has a head")
+	}
+}

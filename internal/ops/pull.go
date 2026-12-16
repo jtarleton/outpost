@@ -57,9 +57,6 @@ type LogEvent struct {
 	Line string `json:"line"`
 }
 
-// ErrNotBuiltYet marks lanes that later build steps add.
-var ErrNotBuiltYet = errors.New("not built yet")
-
 // Preview is a pull's plan without running it.
 type Preview struct {
 	Request      plan.Request   `json:"request"`
@@ -68,6 +65,7 @@ type Preview struct {
 	Backup       *backup.Backup `json:"backup,omitempty"`
 	BackupCommit *probe.Pairing `json:"backup_commit,omitempty"`
 	DB           *target.DBInfo `json:"local_db_server,omitempty"`
+	Code         *CodeTarget    `json:"code,omitempty"`
 	Notes        []string       `json:"notes,omitempty"`
 }
 
@@ -78,6 +76,7 @@ type gathered struct {
 	backup  *backup.Backup
 	pairing *probe.Pairing
 	dbinfo  *target.DBInfo
+	code    *CodeTarget
 	notes   []string
 }
 
@@ -153,6 +152,10 @@ func (a *App) gather(ctx context.Context, req plan.Request, busy bool) (plan.Fac
 		}
 	}
 
+	if req.Code {
+		a.gatherCode(ctx, req, src, &f, g)
+	}
+
 	if req.Files {
 		// A files sync needs AWS too; it starts true here only when the DB
 		// lane didn't already decide it.
@@ -169,9 +172,7 @@ func (a *App) gather(ctx context.Context, req plan.Request, busy bool) (plan.Fac
 // Preview gathers facts and plans a pull without running it. Confirmation is
 // assumed, so the plan shows what --yes would do.
 func (a *App) Preview(ctx context.Context, req plan.Request) (*Preview, error) {
-	if err := notBuiltYet(req); err != nil {
-		return nil, err
-	}
+	req = normalize(req)
 	busy := false
 	if l, err := lock.TryAcquire(a.lockPath()); errors.Is(err, lock.ErrBusy) {
 		busy = true
@@ -187,15 +188,15 @@ func (a *App) Preview(ctx context.Context, req plan.Request) (*Preview, error) {
 	confirmed := req
 	confirmed.Yes = true
 	p, ref := plan.Build(confirmed, f)
-	return &Preview{Request: req, Plan: p, Refusal: ref, Backup: g.backup, BackupCommit: g.pairing, DB: g.dbinfo, Notes: g.notes}, nil
+	return &Preview{Request: req, Plan: p, Refusal: ref, Backup: g.backup, BackupCommit: g.pairing, DB: g.dbinfo, Code: g.code, Notes: g.notes}, nil
 }
 
-func notBuiltYet(req plan.Request) error {
-	switch {
-	case req.Code:
-		return fmt.Errorf("--code: %w (build step 6)", ErrNotBuiltYet)
+// normalize folds flag combinations: --mode match means "and the code".
+func normalize(req plan.Request) plan.Request {
+	if req.Mode == plan.ModeMatch {
+		req.Code = true
 	}
-	return nil
+	return req
 }
 
 // opName is deterministic: the same pull of the same backup is named the
@@ -221,9 +222,7 @@ func lanes(r plan.Request) []string {
 
 // Pull runs a pull end to end. A *plan.Refusal error means nothing changed.
 func (a *App) Pull(ctx context.Context, req plan.Request, actor string) (*store.Op, error) {
-	if err := notBuiltYet(req); err != nil {
-		return nil, err
-	}
+	req = normalize(req)
 	l, err := lock.TryAcquire(a.lockPath())
 	busy := errors.Is(err, lock.ErrBusy)
 	if err != nil && !busy {
@@ -307,6 +306,7 @@ type run struct {
 	g        *gathered
 	log      *lineWriter
 	snapshot *store.Snapshot
+	stashRef string
 }
 
 type stepFunc func(ctx context.Context, step plan.Step) (detail any, err error)
@@ -368,6 +368,14 @@ func (r *run) pullStep(ctx context.Context, step plan.Step) (any, error) {
 	switch step {
 	case plan.StepSnapshot:
 		return r.takeSnapshot(ctx)
+	case plan.StepStash:
+		return r.stash(ctx)
+	case plan.StepCodeFetch:
+		return r.codeFetch(ctx)
+	case plan.StepCodeCheckout:
+		return r.checkout(ctx)
+	case plan.StepComposer:
+		return r.composer(ctx)
 	case plan.StepDBDrop:
 		return nil, a.Target.DropAll(ctx)
 	case plan.StepDBImport:
@@ -398,7 +406,7 @@ func (r *run) pullStep(ctx context.Context, step plan.Step) (any, error) {
 		r.stamp(ctx)
 		return nil, nil
 	}
-	return nil, fmt.Errorf("step %s: %w", step, ErrNotBuiltYet)
+	return nil, fmt.Errorf("unknown step %s", step)
 }
 
 func (r *run) recordDB() error {

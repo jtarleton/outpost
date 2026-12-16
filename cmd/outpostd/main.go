@@ -34,10 +34,12 @@ Usage:
   outpostd sources [--json] [--no-fetch] [NAME]
                                               each remote: latest backup, live commit, distance
   outpostd pull --from NAME [--db] [--files] [--code] [--mode match|data-only]
-                [--backup KEY] [--no-sanitize] [--allow-incompatible-db] [--stash]
+                [--backup KEY] [--sha SHA] [--no-sanitize] [--allow-incompatible-db] [--stash]
                 [--dry-run] [--yes]          bring a remote into local (snapshot first)
   outpostd snapshots [--json]                 restorable local DB snapshots
-  outpostd undo [--snapshot ID] [--yes]       restore the snapshot the last pull took
+  outpostd undo [--snapshot ID] [--code [--db]] [--yes]
+                                              restore the snapshot the last pull took;
+                                              --code returns to the branch before the last code pull
   outpostd history [--json] [--limit N]       what ran, and how it ended
   outpostd config validate [-f FILE]          check .outpost.yml (exit 1 on problems)
   outpostd config schema                      print the JSON Schema for .outpost.yml

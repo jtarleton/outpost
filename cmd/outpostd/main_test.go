@@ -283,7 +283,7 @@ func TestPullCommandUsage(t *testing.T) {
 	if code := h.run("pull", "--from", "prod", "--db", "--mode", "fast"); code != 2 {
 		t.Fatalf("bad mode: exit %d", code)
 	}
-	if code := h.run("pull", "--from", "prod", "--code"); code != 1 || !strings.Contains(h.err.String(), "not built yet") {
-		t.Fatalf("code: exit %d %s", code, h.err.String())
+	if code := h.run("undo", "--code", "--yes"); code != 1 || !strings.Contains(h.err.String(), "no code pull to undo") {
+		t.Fatalf("undo --code: exit %d %s", code, h.err.String())
 	}
 }

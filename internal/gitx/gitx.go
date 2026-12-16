@@ -214,3 +214,50 @@ func Short(sha string) string {
 	}
 	return sha
 }
+
+// Stash saves uncommitted changes, untracked files included, and returns the
+// stash commit's SHA so it can be named exactly later (stash@{0} shifts).
+// It returns "" when there was nothing to stash.
+func (g Git) Stash(ctx context.Context, message string) (string, error) {
+	before, _ := g.run(ctx, "rev-parse", "--verify", "--quiet", "refs/stash")
+	if _, err := g.run(ctx, "stash", "push", "--include-untracked", "--message", message); err != nil {
+		return "", err
+	}
+	after, _ := g.run(ctx, "rev-parse", "--verify", "--quiet", "refs/stash")
+	if after == before {
+		return "", nil
+	}
+	return after, nil
+}
+
+// CheckoutBranch points branch at sha (creating or resetting it) and checks
+// it out. Git refuses if uncommitted changes would be overwritten.
+func (g Git) CheckoutBranch(ctx context.Context, branch, sha string) error {
+	if _, err := g.run(ctx, "check-ref-format", "--branch", branch); err != nil {
+		return fmt.Errorf("%q is not a valid branch name", branch)
+	}
+	_, err := g.run(ctx, "checkout", "--quiet", "-B", branch, sha, "--")
+	return err
+}
+
+// CheckoutDetached checks out sha with a detached HEAD.
+func (g Git) CheckoutDetached(ctx context.Context, sha string) error {
+	_, err := g.run(ctx, "checkout", "--quiet", "--detach", sha, "--")
+	return err
+}
+
+// CheckoutExisting switches to an existing local branch.
+func (g Git) CheckoutExisting(ctx context.Context, branch string) error {
+	_, err := g.run(ctx, "checkout", "--quiet", branch, "--")
+	return err
+}
+
+// BranchHead returns the commit a local branch points at, or "" if the
+// branch doesn't exist.
+func (g Git) BranchHead(ctx context.Context, branch string) string {
+	sha, err := g.run(ctx, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch)
+	if err != nil {
+		return ""
+	}
+	return sha
+}

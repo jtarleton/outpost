@@ -92,6 +92,8 @@ type Request struct {
 	Mode   Mode   `json:"mode,omitempty"`
 	// BackupKey picks a specific backup; empty means the latest.
 	BackupKey string `json:"backup_key,omitempty"`
+	// SHA overrides the probes for the code lane.
+	SHA string `json:"sha,omitempty"`
 	// Sanitize overrides an optional policy; nil means "the default" (yes).
 	Sanitize            *bool `json:"sanitize,omitempty"`
 	Yes                 bool  `json:"yes"`

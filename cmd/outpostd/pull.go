@@ -27,6 +27,7 @@ func runPull(ctx context.Context, app *ops.App, args []string, d deps) int {
 	code := fs.Bool("code", false, "check out the source's commit")
 	mode := fs.String("mode", "", "match | data-only")
 	key := fs.String("backup", "", "backup key or file name (default: latest)")
+	sha := fs.String("sha", "", "commit to check out, overriding the version probes")
 	noSanitize := fs.Bool("no-sanitize", false, "skip sanitizing (only where the source makes it optional)")
 	allowIncompat := fs.Bool("allow-incompatible-db", false, "import even if the local server rejects the source's collations")
 	stash := fs.Bool("stash", false, "stash uncommitted changes before a code pull")
@@ -41,7 +42,7 @@ func runPull(ctx context.Context, app *ops.App, args []string, d deps) int {
 	}
 	req := plan.Request{
 		Source: *from, DB: *db, Files: *files, Code: *code, Mode: plan.Mode(*mode),
-		BackupKey: *key, Yes: *yes, Stash: *stash, AllowIncompatibleDB: *allowIncompat,
+		BackupKey: *key, SHA: *sha, Yes: *yes, Stash: *stash, AllowIncompatibleDB: *allowIncompat,
 	}
 	if *noSanitize {
 		f := false
@@ -85,9 +86,16 @@ func runUndo(ctx context.Context, app *ops.App, args []string, d deps) int {
 	fs := flag.NewFlagSet("undo", flag.ContinueOnError)
 	fs.SetOutput(d.stderr)
 	id := fs.Int64("snapshot", 0, "snapshot id (default: the one the last pull took)")
+	code := fs.Bool("code", false, "check out the branch the last code pull left")
+	db := fs.Bool("db", false, "restore the database (the default unless --code)")
 	yes := fs.Bool("yes", false, "don't ask for confirmation")
 	if err := fs.Parse(args); err != nil {
 		return 2
+	}
+	if *code {
+		if rc := runUndoCode(ctx, app, *yes, d); rc != 0 || !*db {
+			return rc
+		}
 	}
 	opts := ops.UndoOptions{SnapshotID: *id, Yes: *yes}
 	if !opts.Yes && d.interactive {
@@ -107,6 +115,27 @@ func runUndo(ctx context.Context, app *ops.App, args []string, d deps) int {
 	p := newPrinter(d.stderr)
 	app.Emit = p.emit
 	op, err := app.Undo(ctx, opts, "cli")
+	p.done()
+	return reportOp(d, op, err)
+}
+
+func runUndoCode(ctx context.Context, app *ops.App, yes bool, d deps) int {
+	if !yes && d.interactive {
+		_, err := app.UndoCode(ctx, false, "cli")
+		var ref *plan.Refusal
+		if !errors.As(err, &ref) || ref.Code != plan.RefuseConfirm {
+			return reportOp(d, nil, err)
+		}
+		fmt.Fprintln(d.stdout, strings.TrimSuffix(ref.Message, "; confirm with --yes"))
+		if !confirm(d, "Proceed?") {
+			fmt.Fprintln(d.stderr, "aborted")
+			return 1
+		}
+		yes = true
+	}
+	p := newPrinter(d.stderr)
+	app.Emit = p.emit
+	op, err := app.UndoCode(ctx, yes, "cli")
 	p.done()
 	return reportOp(d, op, err)
 }
@@ -193,6 +222,13 @@ func renderPreview(w io.Writer, pv *ops.Preview) {
 	}
 	if db := pv.DB; db != nil {
 		fmt.Fprintf(w, "  local    %s %s\n", db.Flavor, db.Version)
+	}
+	if c := pv.Code; c != nil {
+		where := "detached"
+		if c.Branch != "" {
+			where = "branch " + c.Branch
+		}
+		fmt.Fprintf(w, "  code     %s (%s) → %s\n", commitLabel(c.Release, c.SHA), c.From, where)
 	}
 	for _, n := range pv.Notes {
 		fmt.Fprintf(w, "  note     %s\n", n)
