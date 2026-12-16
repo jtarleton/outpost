@@ -1,0 +1,216 @@
+// Package gitx is the small slice of git Outpost needs, by shelling out to the
+// git binary the DDEV web container already has.
+package gitx
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os/exec"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+// Git runs git in one working tree.
+type Git struct {
+	Dir string
+	// Env is appended to the process environment (tests pin identity, CI
+	// disables prompts). GIT_TERMINAL_PROMPT=0 is always set: a daemon must
+	// never block on a credential prompt.
+	Env []string
+}
+
+// ErrAmbiguous means a short SHA names more than one commit.
+var ErrAmbiguous = errors.New("ambiguous short SHA")
+
+// ErrUnknownCommit means the SHA isn't in the local repository (fetch first).
+var ErrUnknownCommit = errors.New("commit not found locally")
+
+// AmbiguousError lists the candidates so the message can show them.
+type AmbiguousError struct {
+	Short      string
+	Candidates []string
+}
+
+func (e *AmbiguousError) Error() string {
+	return fmt.Sprintf("short SHA %s is ambiguous: matches commits %s; use more characters",
+		e.Short, strings.Join(e.Candidates, ", "))
+}
+
+func (e *AmbiguousError) Unwrap() error { return ErrAmbiguous }
+
+func (g Git) run(ctx context.Context, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Dir = g.Dir
+	cmd.Env = append(cmd.Environ(), append([]string{"GIT_TERMINAL_PROMPT=0", "LC_ALL=C"}, g.Env...)...)
+	var out, errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(errb.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		return "", &CmdError{Args: args, Stderr: msg, Err: err}
+	}
+	return strings.TrimRight(out.String(), "\n"), nil
+}
+
+// CmdError is a failed git invocation.
+type CmdError struct {
+	Args   []string
+	Stderr string
+	Err    error
+}
+
+func (e *CmdError) Error() string {
+	return "git " + strings.Join(e.Args, " ") + ": " + e.Stderr
+}
+
+func (e *CmdError) Unwrap() error { return e.Err }
+
+// State is the working tree at a glance.
+type State struct {
+	Branch   string `json:"branch"` // empty when detached
+	Head     string `json:"head"`   // full SHA
+	Detached bool   `json:"detached"`
+	Dirty    bool   `json:"dirty"`
+	// DirtyFiles counts changed or untracked paths (not ignored ones).
+	DirtyFiles int `json:"dirty_files"`
+}
+
+// State reads branch, HEAD and whether the tree has uncommitted changes.
+func (g Git) State(ctx context.Context) (State, error) {
+	var s State
+	head, err := g.run(ctx, "rev-parse", "--verify", "HEAD")
+	if err != nil {
+		return s, fmt.Errorf("read HEAD: %w", err)
+	}
+	s.Head = head
+
+	branch, err := g.run(ctx, "symbolic-ref", "--quiet", "--short", "HEAD")
+	if err != nil {
+		s.Detached = true
+	} else {
+		s.Branch = branch
+	}
+
+	porcelain, err := g.run(ctx, "status", "--porcelain=v1", "--untracked-files=normal")
+	if err != nil {
+		return s, fmt.Errorf("read status: %w", err)
+	}
+	if porcelain != "" {
+		s.Dirty = true
+		s.DirtyFiles = len(strings.Split(porcelain, "\n"))
+	}
+	return s, nil
+}
+
+// Fetch updates remote-tracking refs (and the commits behind them) without
+// touching the working tree.
+func (g Git) Fetch(ctx context.Context, remote string) error {
+	_, err := g.run(ctx, "fetch", "--quiet", "--prune", "--no-recurse-submodules", remote)
+	return err
+}
+
+// RemoteReachable checks a remote answers, without fetching anything; used by
+// preflight so a code pull can't fail after the snapshot.
+func (g Git) RemoteReachable(ctx context.Context, remote string) error {
+	_, err := g.run(ctx, "ls-remote", "--heads", "--exit-code", remote, "HEAD")
+	var ce *CmdError
+	// Exit 2 means "reachable, no matching ref" — still reachable.
+	if errors.As(err, &ce) {
+		var ee *exec.ExitError
+		if errors.As(ce.Err, &ee) && ee.ExitCode() == 2 {
+			return nil
+		}
+	}
+	return err
+}
+
+var hexRe = regexp.MustCompile(`^[0-9a-fA-F]{4,40}$`)
+
+// Resolve turns a (possibly short) SHA into the full SHA of a commit.
+// Ambiguity is a hard error listing the candidates: guessing would check out
+// the wrong code.
+func (g Git) Resolve(ctx context.Context, sha string) (string, error) {
+	if !hexRe.MatchString(sha) {
+		return "", fmt.Errorf("%q is not a commit SHA", sha)
+	}
+	full, err := g.run(ctx, "rev-parse", "--verify", "--quiet", "--end-of-options", sha+"^{commit}")
+	if err == nil {
+		return full, nil
+	}
+
+	cands, cerr := g.commitCandidates(ctx, sha)
+	if cerr != nil {
+		return "", cerr
+	}
+	switch len(cands) {
+	case 0:
+		return "", fmt.Errorf("%s: %w (run git fetch, or the commit was never pushed)", sha, ErrUnknownCommit)
+	case 1:
+		return cands[0], nil
+	default:
+		return "", &AmbiguousError{Short: sha, Candidates: cands}
+	}
+}
+
+// commitCandidates lists commits whose SHA starts with prefix.
+func (g Git) commitCandidates(ctx context.Context, prefix string) ([]string, error) {
+	out, err := g.run(ctx, "rev-parse", "--disambiguate="+strings.ToLower(prefix))
+	if err != nil {
+		// No object at all with that prefix.
+		return nil, nil
+	}
+	var objs []string
+	for _, l := range strings.Split(out, "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			objs = append(objs, l)
+		}
+	}
+	// --disambiguate lists every object type; keep commits only (a blob or
+	// tree sharing the prefix doesn't make a commit SHA ambiguous).
+	var commits []string
+	for _, o := range objs {
+		t, err := g.run(ctx, "cat-file", "-t", o)
+		if err == nil && t == "commit" {
+			commits = append(commits, o)
+		}
+	}
+	return commits, nil
+}
+
+// Distance is how far `from` is from `to`: commits only in from (ahead) and
+// only in to (behind).
+type Distance struct {
+	Ahead  int `json:"ahead"`
+	Behind int `json:"behind"`
+}
+
+// Distance counts with rev-list --left-right --count from...to.
+func (g Git) Distance(ctx context.Context, from, to string) (Distance, error) {
+	out, err := g.run(ctx, "rev-list", "--left-right", "--count", from+"..."+to)
+	if err != nil {
+		return Distance{}, err
+	}
+	f := strings.Fields(out)
+	if len(f) != 2 {
+		return Distance{}, fmt.Errorf("unexpected rev-list output %q", out)
+	}
+	a, err1 := strconv.Atoi(f[0])
+	b, err2 := strconv.Atoi(f[1])
+	if err1 != nil || err2 != nil {
+		return Distance{}, fmt.Errorf("unexpected rev-list output %q", out)
+	}
+	return Distance{Ahead: a, Behind: b}, nil
+}
+
+// Short abbreviates a SHA for display.
+func Short(sha string) string {
+	if len(sha) > 7 {
+		return sha[:7]
+	}
+	return sha
+}

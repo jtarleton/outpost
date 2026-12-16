@@ -1,18 +1,24 @@
 // Command outpostd is both Outpost's daemon and its CLI.
-//
-// Phase 1, step 1 wires only the config commands; status, sources, pull, serve
-// and friends land in later steps.
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"time"
 
+	"github.com/jtarleton/outpost/internal/backup"
 	"github.com/jtarleton/outpost/internal/config"
+	"github.com/jtarleton/outpost/internal/gitx"
+	"github.com/jtarleton/outpost/internal/ops"
+	"github.com/jtarleton/outpost/internal/store"
 	"github.com/jtarleton/outpost/schema"
 )
 
@@ -22,86 +28,203 @@ var version = "dev"
 const usage = `outpostd — pull remote Drupal environments into local DDEV
 
 Usage:
-  outpostd config validate [-f FILE]   check .outpost.yml (exit 1 on problems)
-  outpostd config schema               print the JSON Schema for .outpost.yml
+  outpostd status [--json]                    what's local: code, DB, files, warnings
+  outpostd sources [--json] [--no-fetch] [NAME]
+                                              each remote: latest backup, live commit, distance
+  outpostd config validate [-f FILE]          check .outpost.yml (exit 1 on problems)
+  outpostd config schema                      print the JSON Schema for .outpost.yml
   outpostd version
+
+Commands other than config and version run only inside DDEV (IS_DDEV_PROJECT=true).
 `
 
-func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+// deps are the process's connections to the outside world, swapped in tests.
+type deps struct {
+	stdout, stderr io.Writer
+	getenv         func(string) string
+	getwd          func() (string, error)
+	http           *http.Client
+	lister         func(context.Context, config.AWS) (backup.Lister, error)
 }
 
-func run(args []string, stdout, stderr io.Writer) int {
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+
+	clients := &backup.Clients{}
+	d := deps{
+		stdout: os.Stdout, stderr: os.Stderr,
+		getenv: os.Getenv, getwd: os.Getwd,
+		http: &http.Client{Timeout: 20 * time.Second},
+		lister: func(ctx context.Context, a config.AWS) (backup.Lister, error) {
+			return clients.For(ctx, a)
+		},
+	}
+	os.Exit(run(ctx, os.Args[1:], d))
+}
+
+func run(ctx context.Context, args []string, d deps) int {
 	if len(args) == 0 {
-		fmt.Fprint(stderr, usage)
+		fmt.Fprint(d.stderr, usage)
 		return 2
 	}
 	switch args[0] {
 	case "version", "--version":
-		fmt.Fprintln(stdout, "outpostd", version)
+		fmt.Fprintln(d.stdout, "outpostd", version)
+		return 0
+	case "help", "-h", "--help":
+		fmt.Fprint(d.stdout, usage)
 		return 0
 	case "config":
-		return runConfig(args[1:], stdout, stderr)
-	case "help", "-h", "--help":
-		fmt.Fprint(stdout, usage)
-		return 0
+		return runConfig(args[1:], d)
+	case "status", "sources":
+		if d.getenv("IS_DDEV_PROJECT") != "true" {
+			fmt.Fprintln(d.stderr, "outpostd runs only inside a DDEV web container (IS_DDEV_PROJECT is not true); use `ddev outpost "+args[0]+"`")
+			return 1
+		}
+		app, closeApp, err := openApp(d)
+		if err != nil {
+			fmt.Fprintln(d.stderr, err)
+			return 1
+		}
+		defer closeApp()
+		if args[0] == "status" {
+			return runStatus(ctx, app, args[1:], d)
+		}
+		return runSources(ctx, app, args[1:], d)
 	default:
-		fmt.Fprintf(stderr, "unknown command %q\n\n%s", args[0], usage)
+		fmt.Fprintf(d.stderr, "unknown command %q\n\n%s", args[0], usage)
 		return 2
 	}
 }
 
-func runConfig(args []string, stdout, stderr io.Writer) int {
+// openApp finds the project, loads config and opens the state store.
+func openApp(d deps) (*ops.App, func(), error) {
+	path, err := findConfig(d)
+	if err != nil {
+		return nil, nil, err
+	}
+	cfg, warns, err := config.Load(path)
+	for _, w := range warns {
+		fmt.Fprintf(d.stderr, "config warning: %s\n", w)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	root := filepath.Dir(path)
+	st, err := store.Open(ops.StatePath(root, "state.db"))
+	if err != nil {
+		return nil, nil, err
+	}
+	app := &ops.App{
+		Cfg: cfg, Root: root, Store: st,
+		Git:    gitx.Git{Dir: root},
+		Getenv: d.getenv,
+		HTTP:   d.http,
+		Lister: d.lister,
+	}
+	return app, func() { st.Close() }, nil
+}
+
+func runStatus(ctx context.Context, app *ops.App, args []string, d deps) int {
+	fs := flag.NewFlagSet("status", flag.ContinueOnError)
+	fs.SetOutput(d.stderr)
+	asJSON := fs.Bool("json", false, "print JSON")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	st, err := app.Status(ctx)
+	if err != nil {
+		fmt.Fprintln(d.stderr, err)
+		return 1
+	}
+	if *asJSON {
+		return writeJSON(d.stdout, st)
+	}
+	renderStatus(d.stdout, st)
+	return 0
+}
+
+func runSources(ctx context.Context, app *ops.App, args []string, d deps) int {
+	fs := flag.NewFlagSet("sources", flag.ContinueOnError)
+	fs.SetOutput(d.stderr)
+	asJSON := fs.Bool("json", false, "print JSON")
+	noFetch := fs.Bool("no-fetch", false, "don't git fetch before comparing commits")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	views, err := app.Sources(ctx, ops.SourcesOptions{Only: fs.Arg(0), Fetch: !*noFetch})
+	if err != nil {
+		fmt.Fprintln(d.stderr, err)
+		return 1
+	}
+	if *asJSON {
+		return writeJSON(d.stdout, views)
+	}
+	renderSources(d.stdout, views)
+	return 0
+}
+
+func writeJSON(w io.Writer, v any) int {
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(v); err != nil {
+		return 1
+	}
+	return 0
+}
+
+func runConfig(args []string, d deps) int {
 	if len(args) == 0 {
-		fmt.Fprint(stderr, usage)
+		fmt.Fprint(d.stderr, usage)
 		return 2
 	}
 	switch args[0] {
 	case "schema":
-		stdout.Write(schema.JSON)
+		d.stdout.Write(schema.JSON)
 		return 0
 	case "validate":
 		fs := flag.NewFlagSet("config validate", flag.ContinueOnError)
-		fs.SetOutput(stderr)
+		fs.SetOutput(d.stderr)
 		file := fs.String("f", "", "config file (default: nearest "+config.FileName+" walking up from the current directory)")
 		if err := fs.Parse(args[1:]); err != nil {
 			return 2
 		}
 		path := *file
 		if path == "" {
-			found, err := findConfig()
+			found, err := findConfig(d)
 			if err != nil {
-				fmt.Fprintln(stderr, err)
+				fmt.Fprintln(d.stderr, err)
 				return 1
 			}
 			path = found
 		}
 		cfg, warns, err := config.Load(path)
 		for _, w := range warns {
-			fmt.Fprintf(stderr, "warning: %s\n", w)
+			fmt.Fprintf(d.stderr, "warning: %s\n", w)
 		}
 		if err != nil {
-			fmt.Fprintln(stderr, err)
+			fmt.Fprintln(d.stderr, err)
 			return 1
 		}
-		fmt.Fprintf(stdout, "%s: ok — project %s, sources %v\n", path, cfg.Project, cfg.Order)
+		fmt.Fprintf(d.stdout, "%s: ok — project %s, sources %v\n", path, cfg.Project, cfg.Order)
 		return 0
 	default:
-		fmt.Fprintf(stderr, "unknown config command %q\n\n%s", args[0], usage)
+		fmt.Fprintf(d.stderr, "unknown config command %q\n\n%s", args[0], usage)
 		return 2
 	}
 }
 
 // findConfig looks in DDEV_APPROOT first (set inside the web container), then
 // walks up from the working directory.
-func findConfig() (string, error) {
-	if root := os.Getenv("DDEV_APPROOT"); root != "" {
+func findConfig(d deps) (string, error) {
+	if root := d.getenv("DDEV_APPROOT"); root != "" {
 		p := filepath.Join(root, config.FileName)
 		if _, err := os.Stat(p); err == nil {
 			return p, nil
 		}
 	}
-	dir, err := os.Getwd()
+	dir, err := d.getwd()
 	if err != nil {
 		return "", err
 	}

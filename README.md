@@ -9,7 +9,11 @@ Design: [docs/design.md](docs/design.md).
 
 ## Status
 
-Phase 1, steps 1–2 of 8 done: **config and validation**, **version probes**.
+Phase 1, steps 1–3 of 8 done: **config and validation**, **version probes**,
+**read-only commands**.
+
+    outpostd status [--json]            what's local, plus code/DB mismatch warnings
+    outpostd sources [--json] [NAME]    latest backup, commit live then and now, distance from HEAD
 
     outpostd config validate [-f .outpost.yml]
     outpostd config schema > outpost.schema.json
@@ -23,9 +27,19 @@ passwords) and never echoes the value back. AWS access is by profile name only.
     cmd/outpostd        CLI + (later) daemon
     internal/config     load, defaults merge, strict decode, pure Validate
     internal/probe      which commit is live (now, and at a backup time)
+    internal/backup     list (S3) and pick database backups
+    internal/gitx       state, fetch, short-SHA resolution, ahead/behind
+    internal/store      SQLite state at .ddev/outpost/state.db
+    internal/ops        operations and read models shared by CLI and daemon
     schema              JSON Schema for .outpost.yml (embedded)
 
 ## Development
 
     go vet ./... && go test -race ./...
-    go run honnef.co/go/tools/cmd/staticcheck@latest ./...
+    go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+
+    # S3 integration tests need MinIO:
+    docker run -d -p 9000:9000 quay.io/minio/minio server /data
+    OUTPOST_S3_ENDPOINT=http://127.0.0.1:9000 AWS_ACCESS_KEY_ID=minioadmin \
+      AWS_SECRET_ACCESS_KEY=minioadmin AWS_REGION=us-east-1 \
+      go test -tags integration ./...

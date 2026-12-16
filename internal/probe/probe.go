@@ -124,6 +124,10 @@ func noAnswer(attempts []Attempt) error {
 	return fmt.Errorf("%w (%s)", ErrNoAnswer, strings.Join(parts, "; "))
 }
 
+// GitHubAPIEnv overrides the GitHub API base URL (GitHub Enterprise Server,
+// or a fake in tests).
+const GitHubAPIEnv = "OUTPOST_GITHUB_API"
+
 // Getenv reads an environment variable; injected so tests never touch the
 // real environment.
 type Getenv func(string) string
@@ -144,6 +148,7 @@ func FromConfig(src *config.Source, getenv Getenv, client *http.Client) Chain {
 				Token:       getenv(pc.TokenEnv),
 				TokenEnv:    pc.TokenEnv,
 				Client:      client,
+				BaseURL:     getenv(GitHubAPIEnv),
 			})
 		case config.ProbeHTTPJSON:
 			h := &HTTPJSON{
