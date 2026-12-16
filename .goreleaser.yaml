@@ -1,0 +1,21 @@
+# Release: tag vX.Y.Z and push; .github/workflows/release.yml runs this.
+version: 2
+project_name: outpost
+builds:
+  - id: outpostd
+    main: ./cmd/outpostd
+    binary: outpostd
+    env: [CGO_ENABLED=0] # modernc.org/sqlite is pure Go
+    goos: [linux]        # runs only inside the DDEV web container
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags: ["-s -w -X main.version={{.Version}}"]
+archives:
+  - formats: [tar.gz]
+    name_template: "outpostd_{{ .Os }}_{{ .Arch }}"
+    files: [LICENSE*, README.md]
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+changelog:
+  use: git

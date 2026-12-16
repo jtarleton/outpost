@@ -9,9 +9,13 @@ Design: [docs/design.md](docs/design.md).
 
 ## Status
 
-Phase 1, steps 1–7 of 8 done: **config and validation**, **version probes**,
-**read-only commands**, **DB pull with snapshot and undo**, **files**, **code**,
-**serve + SSE**.
+Phase 1 complete: config and validation, version probes, read-only
+commands, DB pull with snapshot and undo, files, code, serve + SSE, and the
+DDEV add-on (separate repo: `ddev-outpost`). Phase 2 is the Drupal module
+dashboard over the HTTP API.
+
+Releases: tag `vX.Y.Z`. goreleaser builds static linux/amd64 and
+linux/arm64 binaries plus `checksums.txt`, which the add-on verifies.
 
     outpostd status [--json]            what's local, plus code/DB mismatch warnings
     outpostd sources [--json] [NAME]    latest backup, commit live then and now, distance from HEAD
