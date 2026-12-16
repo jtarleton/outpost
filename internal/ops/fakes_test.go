@@ -58,7 +58,10 @@ func (f *fakeTarget) fail(key string) error {
 
 func (f *fakeTarget) Name() string { return "fake" }
 func (f *fakeTarget) Paths() target.Paths {
-	return target.Paths{Root: f.root, Docroot: filepath.Join(f.root, "web")}
+	doc := filepath.Join(f.root, "web")
+	return target.Paths{Root: f.root, Docroot: doc,
+		SettingsDir: filepath.Join(doc, "sites", "default"),
+		FilesDir:    filepath.Join(doc, "sites", "default", "files")}
 }
 
 func (f *fakeTarget) DBInfo(context.Context) (target.DBInfo, error) {
@@ -178,6 +181,13 @@ func (s *fakeS3) put(key string, mod time.Time, sql string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.objs[key], s.mod[key] = b.Bytes(), mod
+}
+
+// putRaw stores an object as-is (files sync objects aren't gzipped).
+func (s *fakeS3) putRaw(key string, mod time.Time, body string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.objs[key], s.mod[key] = []byte(body), mod
 }
 
 func (s *fakeS3) List(_ context.Context, _, prefix string) ([]backup.Object, error) {

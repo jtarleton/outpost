@@ -113,11 +113,10 @@ func (a *App) gather(ctx context.Context, req plan.Request, busy bool) (plan.Fac
 			}
 		}
 
-		st, err := a.Backups(ctx, src.AWS)
+		st, err := a.storeFor(ctx, src, g)
 		if err != nil {
 			g.notes = append(g.notes, "AWS: "+err.Error())
 		} else {
-			g.store = st
 			if err := st.Check(ctx, src.DB.Bucket, src.DB.Prefix); err != nil {
 				g.notes = append(g.notes, fmt.Sprintf("AWS: s3://%s/%s: %v", src.DB.Bucket, src.DB.Prefix, err))
 			} else {
@@ -153,6 +152,17 @@ func (a *App) gather(ctx context.Context, req plan.Request, busy bool) (plan.Fac
 			}
 		}
 	}
+
+	if req.Files {
+		// A files sync needs AWS too; it starts true here only when the DB
+		// lane didn't already decide it.
+		if !req.DB || src.DB == nil {
+			f.AWSOK = true
+		}
+		if err := a.gatherFiles(ctx, src, &f, g); err != nil {
+			return f, g, err
+		}
+	}
 	return f, g, nil
 }
 
@@ -184,8 +194,6 @@ func notBuiltYet(req plan.Request) error {
 	switch {
 	case req.Code:
 		return fmt.Errorf("--code: %w (build step 6)", ErrNotBuiltYet)
-	case req.Files:
-		return fmt.Errorf("--files: %w (build step 5)", ErrNotBuiltYet)
 	}
 	return nil
 }
@@ -384,6 +392,8 @@ func (r *run) pullStep(ctx context.Context, step plan.Step) (any, error) {
 		return nil, a.Target.SetMaintenance(ctx, r.log, false)
 	case plan.StepDBRecord:
 		return nil, r.recordDB()
+	case plan.StepFiles:
+		return r.pullFiles(ctx)
 	case plan.StepRecord:
 		r.stamp(ctx)
 		return nil, nil

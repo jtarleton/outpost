@@ -9,18 +9,28 @@ Design: [docs/design.md](docs/design.md).
 
 ## Status
 
-Phase 1, steps 1–4 of 8 done: **config and validation**, **version probes**,
-**read-only commands**, **DB pull with snapshot and undo**.
+Phase 1, steps 1–5 of 8 done: **config and validation**, **version probes**,
+**read-only commands**, **DB pull with snapshot and undo**, **files**.
 
     outpostd status [--json]            what's local, plus code/DB mismatch warnings
     outpostd sources [--json] [NAME]    latest backup, commit live then and now, distance from HEAD
     outpostd pull --from prod --db      snapshot → drop → stream-import → sanitize → drush deploy
+    outpostd pull --from prod --files   proxy (stage_file_proxy) or incremental S3 sync
     outpostd undo / snapshots / history
 
 A DB pull streams S3 → gunzip → SQL filter (GTID, SQL_LOG_BIN, DEFINER) →
 mysql; no dump touches disk. Any failure between dropping the tables and
 sanitizing restores the snapshot automatically, so no unsanitized rows are
 left behind. A failed `drush deploy` leaves the site in maintenance mode.
+
+Files, `strategy: proxy`, writes `sites/default/settings.outpost.php`, a
+runtime `$config` override of the stage_file_proxy origin that
+`config:import` can't revert. It is included from settings.local.php (the
+include block is added once, idempotently), and stage_file_proxy is enabled.
+Files, `strategy: sync`, downloads changed objects in parallel and skips
+`styles/ css/ js/ php/`. Each file is written to a temp file and renamed,
+S3 keys that would escape the files directory are refused, and local-only
+files are never deleted.
 
     outpostd config validate [-f .outpost.yml]
     outpostd config schema > outpost.schema.json
@@ -37,6 +47,7 @@ passwords) and never echoes the value back. AWS access is by profile name only.
     internal/backup     list (S3) and pick database backups
     internal/gitx       state, fetch, short-SHA resolution, ahead/behind
     internal/store      SQLite state at .ddev/outpost/state.db
+    internal/files      settings.outpost.php rendering, include merging, sync planning and transfer
     internal/plan       pure pull planning and failure decisions (tested over every input)
     internal/sqlfilter  streaming mysqldump rewrite for Aurora → local
     internal/target     where a pull lands; target/ddev runs mysql/drush in the web container
