@@ -1,0 +1,178 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/jtarleton/outpost/schema/outpost.schema.json",
+  "title": "Outpost project config (.outpost.yml)",
+  "description": "Committed, secret-free description of the remote environments Outpost pulls from. Shape only: cross-field rules (production must sanitize, defaults merging) are enforced by `outpostd config validate`.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "project", "sources"],
+  "properties": {
+    "version": { "const": 1 },
+    "project": { "type": "string", "minLength": 1 },
+    "local": { "$ref": "#/$defs/local" },
+    "defaults": { "$ref": "#/$defs/source" },
+    "sources": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9_-]{0,31}$",
+        "not": { "enum": ["local", "all", "none"] }
+      },
+      "additionalProperties": {
+        "anyOf": [{ "$ref": "#/$defs/source" }, { "type": "null" }]
+      }
+    }
+  },
+  "$defs": {
+    "relpath": {
+      "type": "string",
+      "minLength": 1,
+      "not": { "pattern": "^(/|\\.\\./|\\.\\.$)" }
+    },
+    "envName": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+    "bucket": { "type": "string", "pattern": "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$" },
+    "prefix": { "type": "string", "not": { "pattern": "^/" } },
+    "httpUrl": { "type": "string", "pattern": "^https?://[^/\\s]+" },
+    "local": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "target": { "enum": ["ddev"] },
+        "docroot": { "$ref": "#/$defs/relpath" },
+        "db": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "expect": { "type": "string", "pattern": "^(mysql|mariadb):[0-9]+(\\.[0-9]+)?$" }
+          }
+        },
+        "snapshots": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "before_pull": { "type": "boolean" },
+            "keep": { "type": "integer", "minimum": 1, "maximum": 100 }
+          }
+        },
+        "code": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "checkout": { "enum": ["branch", "detached"] },
+            "branch_prefix": { "type": "string", "pattern": "^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*/?$" }
+          }
+        }
+      }
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "label": { "type": "string" },
+        "production": { "type": "boolean" },
+        "aws": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "profile": { "type": "string", "pattern": "^[^\\s${}]*$" },
+            "region": { "type": "string", "pattern": "^[a-z]{2}(-[a-z]+)+-[0-9]$" }
+          }
+        },
+        "code": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "remote": { "type": "string", "pattern": "^[^\\s/]+$" },
+            "at": { "enum": ["backup", "live"] }
+          }
+        },
+        "db": {
+          "anyOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "driver": { "enum": ["s3"] },
+                "bucket": { "$ref": "#/$defs/bucket" },
+                "prefix": { "$ref": "#/$defs/prefix" },
+                "sanitized_prefix": { "anyOf": [{ "$ref": "#/$defs/prefix" }, { "type": "null" }] },
+                "match": { "type": "string", "format": "regex" },
+                "key_pattern": { "type": "string", "format": "regex" },
+                "key_time_format": { "type": "string" },
+                "pick": { "enum": ["latest"] },
+                "sanitize": { "enum": ["required", "optional", "none"] },
+                "sanitize_script": { "$ref": "#/$defs/relpath" },
+                "allow_raw": { "type": "boolean" }
+              }
+            }
+          ]
+        },
+        "files": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "strategy": { "enum": ["proxy", "sync", "none"] },
+            "origin": { "$ref": "#/$defs/httpUrl" },
+            "sync": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "bucket": { "$ref": "#/$defs/bucket" },
+                "prefix": { "$ref": "#/$defs/prefix" },
+                "exclude": { "type": "array", "items": { "$ref": "#/$defs/relpath" } }
+              }
+            }
+          }
+        },
+        "version": { "type": "array", "items": { "$ref": "#/$defs/probe" } }
+      }
+    },
+    "probe": {
+      "type": "object",
+      "required": ["driver"],
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "required": ["url", "json_path", "pattern"],
+          "properties": {
+            "driver": { "const": "http_json" },
+            "url": { "$ref": "#/$defs/httpUrl" },
+            "json_path": { "type": "string", "pattern": "^[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)*$" },
+            "pattern": { "type": "string", "format": "regex", "pattern": "\\(\\?P?<sha>" },
+            "auth": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["header", "value_env"],
+              "properties": {
+                "header": { "type": "string", "pattern": "^[A-Za-z0-9-]+$" },
+                "value_env": { "$ref": "#/$defs/envName" }
+              }
+            }
+          }
+        },
+        {
+          "additionalProperties": false,
+          "required": ["repo", "environment"],
+          "properties": {
+            "driver": { "const": "github_deployments" },
+            "repo": { "type": "string", "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$" },
+            "environment": { "type": "string", "minLength": 1 },
+            "token_env": { "$ref": "#/$defs/envName" }
+          }
+        },
+        {
+          "additionalProperties": false,
+          "required": ["namespace", "deployment", "tag_pattern"],
+          "properties": {
+            "driver": { "const": "k8s_image" },
+            "namespace": { "type": "string" },
+            "deployment": { "type": "string" },
+            "container": { "type": "string" },
+            "tag_pattern": { "type": "string", "format": "regex", "pattern": "\\(\\?P?<sha>" }
+          }
+        }
+      ]
+    }
+  }
+}

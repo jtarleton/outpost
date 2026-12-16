@@ -1,0 +1,6 @@
+/dist/
+/outpostd
+*.db
+*.db-wal
+*.db-shm
+.ddev/outpost/

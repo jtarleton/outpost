@@ -1,0 +1,44 @@
+# WidgetCo preset. S3 values are DUMMY placeholders until the real bucket and
+# prefix are known; credentials never go here (host ~/.aws profile only).
+version: 1
+project: WidgetCoglobal-bsd-web
+local:
+  target: ddev
+  docroot: docroot
+  db: { expect: "mysql:8.0" }
+  snapshots: { before_pull: true, keep: 5 }
+  code: { checkout: branch, branch_prefix: outpost/ }
+
+defaults:
+  aws: { profile: outpost, region: us-east-1 }
+  code: { remote: origin, at: backup }
+  db:
+    driver: s3
+    bucket: outpost-dummy-bucket
+    match: '\.sql\.gz$'
+    pick: latest
+  files: { strategy: proxy }
+
+sources:
+  prod:
+    label: Production
+    production: true
+    db:
+      prefix: dummy/prod/db/
+      sanitize_script: scripts/outpost/sanitize.sh
+    files: { origin: https://www.widgetcoglobal.example }
+    version:
+      - driver: github_deployments
+        repo: example/WidgetCoglobal-bsd-web
+        environment: production
+      - driver: http_json
+        url: https://www.widgetcoglobal.example/status
+        json_path: checks.WidgetCo_build.status
+        pattern: '^(?P<release>[^@]+)@(?P<sha>[0-9a-f]{6,40})$'
+        auth: { header: Authorization, value_env: OUTPOST_PROD_STATUS_TOKEN }
+  stage:
+    label: Stage
+    db: { prefix: dummy/stage/db/, sanitize: optional }
+    files: { origin: https://stage.widgetcoglobal.example }
+    version:
+      - { driver: github_deployments, repo: example/WidgetCoglobal-bsd-web, environment: stage }
