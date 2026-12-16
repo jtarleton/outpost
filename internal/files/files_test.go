@@ -22,6 +22,7 @@ func TestRenderSettings(t *testing.T) {
 		"$settings['config_exclude_modules'][] = 'stage_file_proxy';",
 		"$config['stage_file_proxy.settings']['origin'] = 'https://www.example.com';",
 		"Source: prod. Generated: 2026-12-16T04:00:00Z.",
+		"$config['system.mail']['mailer_dsn'] = ['scheme' => 'smtp', 'host' => 'localhost', 'port' => 1025",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q in:\n%s", want, got)

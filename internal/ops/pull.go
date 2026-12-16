@@ -395,6 +395,7 @@ func (r *run) pullStep(ctx context.Context, step plan.Step) (any, error) {
 		}
 		return map[string]any{"script": r.g.src.DB.SanitizeScript}, nil
 	case plan.StepDrushDeploy:
+		r.ensureSettings()
 		return nil, a.Target.Drush(ctx, r.log, "deploy")
 	case plan.StepMaintenanceOff:
 		return nil, a.Target.SetMaintenance(ctx, r.log, false)

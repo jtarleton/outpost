@@ -200,6 +200,39 @@ func (r *run) filesSync(ctx context.Context) (*FilesDetail, error) {
 	return d, err
 }
 
+// ensureSettings writes settings.outpost.php before drush deploy on a DB
+// pull, so the mail override is in place whatever the imported config says.
+// A proxy origin from an earlier files pull is kept. It never fails the
+// pull: DDEV already routes mail to Mailpit; this is the second guard.
+func (r *run) ensureSettings() {
+	a := r.a
+	paths := a.Target.Paths()
+	s := files.Settings{Source: r.g.src.Name, Generated: a.now()}
+	if lf, _ := a.Store.GetLocalFiles(); lf != nil && lf.Strategy == config.FilesProxy {
+		s.Source, s.ProxyOrigin = lf.Source, lf.Location
+	}
+	settingsPHP, err := os.ReadFile(filepath.Join(paths.SettingsDir, "settings.php"))
+	if err != nil || !files.SettingsIncludesLocal(string(settingsPHP)) {
+		r.log.Line("note: settings.php doesn't include settings.local.php, so Outpost's mail override can't load (DDEV's Mailpit routing still applies)")
+		return
+	}
+	if _, err := writeSettings(paths.SettingsDir, s); err != nil {
+		r.log.Line("warning: couldn't write " + files.SettingsFile + ": " + err.Error())
+		return
+	}
+	local := filepath.Join(paths.SettingsDir, "settings.local.php")
+	b, err := os.ReadFile(local)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		r.log.Line("warning: " + err.Error())
+		return
+	}
+	if updated, changed := files.EnsureInclude(string(b)); changed {
+		if err := writeFileAtomic(local, []byte(updated), 0o644); err != nil {
+			r.log.Line("warning: " + err.Error())
+		}
+	}
+}
+
 func writeSettings(dir string, s files.Settings) (string, error) {
 	out := filepath.Join(dir, files.SettingsFile)
 	return out, writeFileAtomic(out, []byte(files.RenderSettings(s)), 0o644)

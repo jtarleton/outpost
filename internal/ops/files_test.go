@@ -10,6 +10,7 @@ import (
 
 	"github.com/jtarleton/outpost/internal/config"
 	"github.com/jtarleton/outpost/internal/plan"
+	"github.com/jtarleton/outpost/internal/store"
 )
 
 const drupalSettings = "<?php\n$databases = [];\nif (file_exists($app_root . '/' . $site_path . '/settings.local.php')) {\n  include $app_root . '/' . $site_path . '/settings.local.php';\n}\n"
@@ -197,5 +198,34 @@ func TestFilesFailureKeepsDB(t *testing.T) {
 	}
 	if ldb, _ := f.app.Store.GetLocalDB(); ldb == nil || ldb.Source != "prod" {
 		t.Fatal("a files failure discarded the finished DB pull")
+	}
+}
+
+func TestDBPullWritesMailOverride(t *testing.T) {
+	f := newFixture(t)
+	drupalSite(t, f, drupalSettings, false)
+	f.app.Store.SetLocalFiles(store.LocalFiles{Source: "prod", Strategy: "proxy", Location: "https://www.example.com"})
+	if _, err := f.app.Pull(context.Background(), dbPull(), "cli"); err != nil {
+		t.Fatal(err)
+	}
+	gen, err := os.ReadFile(filepath.Join(f.db.Paths().SettingsDir, "settings.outpost.php"))
+	if err != nil || !strings.Contains(string(gen), "mailer_dsn") || !strings.Contains(string(gen), "'https://www.example.com'") {
+		t.Fatalf("settings.outpost.php (%v):\n%s", err, gen)
+	}
+	local, _ := os.ReadFile(filepath.Join(f.db.Paths().SettingsDir, "settings.local.php"))
+	if !strings.Contains(string(local), "settings.outpost.php") {
+		t.Fatal("include missing")
+	}
+}
+
+func TestDBPullWithoutLocalSettingsStillSucceeds(t *testing.T) {
+	f := newFixture(t)
+	drupalSite(t, f, "<?php\n", false)
+	op, err := f.app.Pull(context.Background(), dbPull(), "cli")
+	if err != nil || op.State != string(plan.StateSucceeded) {
+		t.Fatalf("%v %+v", err, op)
+	}
+	if _, err := os.Stat(filepath.Join(f.db.Paths().SettingsDir, "settings.outpost.php")); err == nil {
+		t.Fatal("settings written although it can't load")
 	}
 }
