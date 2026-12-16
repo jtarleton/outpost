@@ -81,6 +81,21 @@ func (a *App) storeFor(ctx context.Context, src *config.Source, g *gathered) (ba
 }
 
 // hasModule reports whether a contrib or custom module directory exists.
+// DashboardModule is the phase 2 Drupal module. It is enabled only locally, so
+// a database pulled from a remote never has it installed.
+const DashboardModule = "outpost"
+
+// ensureDashboard re-enables the dashboard module after a DB pull when it is in
+// the codebase. Never fatal: the pull itself has succeeded by now.
+func (r *run) ensureDashboard(ctx context.Context) {
+	if !hasModule(r.a.Target.Paths().Docroot, DashboardModule) {
+		return
+	}
+	if err := r.a.Target.Drush(ctx, r.log, "pm:install", DashboardModule); err != nil {
+		r.log.Line("warning: couldn't re-enable the outpost dashboard module: " + err.Error())
+	}
+}
+
 func hasModule(docroot, name string) bool {
 	for _, dir := range []string{"modules/contrib", "modules/custom", "modules"} {
 		if fi, err := os.Stat(filepath.Join(docroot, dir, name, name+".info.yml")); err == nil && !fi.IsDir() {

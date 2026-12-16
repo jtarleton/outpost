@@ -229,3 +229,19 @@ func TestDBPullWithoutLocalSettingsStillSucceeds(t *testing.T) {
 		t.Fatal("settings written although it can't load")
 	}
 }
+
+func TestDBPullReenablesDashboardModule(t *testing.T) {
+	f := newFixture(t)
+	drupalSite(t, f, drupalSettings, false)
+	mod := filepath.Join(f.db.Paths().Docroot, "modules", "contrib", "outpost")
+	os.MkdirAll(mod, 0o755)
+	os.WriteFile(filepath.Join(mod, "outpost.info.yml"), []byte("name: Outpost\n"), 0o644)
+
+	op, err := f.app.Pull(context.Background(), dbPull(), "cli")
+	if err != nil || op.State != string(plan.StateSucceeded) {
+		t.Fatalf("%v %+v", err, op)
+	}
+	if got := strings.Join(f.db.drushCmds(), ","); !strings.Contains(got, "deploy,pm:install,state:set") {
+		t.Fatalf("drush calls = %s", got)
+	}
+}

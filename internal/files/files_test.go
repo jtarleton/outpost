@@ -20,6 +20,7 @@ func TestRenderSettings(t *testing.T) {
 	for _, want := range []string{
 		"<?php",
 		"$settings['config_exclude_modules'][] = 'stage_file_proxy';",
+		"$settings['config_exclude_modules'][] = 'outpost';",
 		"$config['stage_file_proxy.settings']['origin'] = 'https://www.example.com';",
 		"Source: prod. Generated: 2026-12-16T04:00:00Z.",
 		"$config['system.mail']['mailer_dsn'] = ['scheme' => 'smtp', 'host' => 'localhost', 'port' => 1025",

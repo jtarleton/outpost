@@ -60,8 +60,9 @@ func RenderSettings(s Settings) string {
 	fmt.Fprintf(&b, " * Source: %s. Generated: %s.\n */\n\n", sanitizeComment(s.Source), s.Generated.UTC().Format(time.RFC3339))
 	b.WriteString("// Belt and braces: whatever the pulled config says, mail goes to DDEV's Mailpit.\n")
 	b.WriteString("$config['system.mail']['mailer_dsn'] = ['scheme' => 'smtp', 'host' => 'localhost', 'port' => 1025, 'user' => '', 'password' => '', 'options' => []];\n\n")
-	b.WriteString("// Keep stage_file_proxy enabled locally across `drush deploy` config imports.\n")
+	b.WriteString("// Keep local-only modules enabled across `drush deploy` config imports.\n")
 	b.WriteString("$settings['config_exclude_modules'][] = 'stage_file_proxy';\n")
+	b.WriteString("$settings['config_exclude_modules'][] = 'outpost';\n")
 	if s.ProxyOrigin != "" {
 		b.WriteString("\n// Serve missing public files from the source environment.\n")
 		fmt.Fprintf(&b, "$config['stage_file_proxy.settings']['origin'] = %s;\n", phpString(strings.TrimRight(s.ProxyOrigin, "/")))
