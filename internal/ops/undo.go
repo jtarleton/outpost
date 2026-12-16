@@ -66,7 +66,7 @@ func (a *App) Undo(ctx context.Context, opts UndoOptions, actor string) (*store.
 	}
 	reqJSON, _ := json.Marshal(map[string]any{"snapshot_id": snap.ID})
 	planJSON, _ := json.Marshal(map[string]any{"steps": steps})
-	opID, err := a.Store.CreateOp(store.Op{Name: name, Kind: "undo", Actor: actor,
+	opID, err := a.createOp(ctx, store.Op{Name: name, Kind: "undo", Actor: actor,
 		Request: reqJSON, Plan: planJSON, State: string(plan.StateRunning)})
 	if err != nil {
 		return nil, err
@@ -174,7 +174,7 @@ func (a *App) UndoCode(ctx context.Context, yes bool, actor string) (*store.Op, 
 	}
 	reqJSON, _ := json.Marshal(map[string]any{"code": true, "pull_op": pullID})
 	planJSON, _ := json.Marshal(map[string]any{"steps": steps})
-	opID, err := a.Store.CreateOp(store.Op{Name: name, Kind: "undo", Actor: actor,
+	opID, err := a.createOp(ctx, store.Op{Name: name, Kind: "undo", Actor: actor,
 		Request: reqJSON, Plan: planJSON, State: string(plan.StateRunning)})
 	if err != nil {
 		return nil, err
@@ -201,3 +201,17 @@ func (a *App) UndoCode(ctx context.Context, yes bool, actor string) (*store.Op, 
 
 // ErrNoCheckout means no code pull has run.
 var ErrNoCheckout = errors.New("no code pull to undo")
+
+// Recover marks operations a crashed process left "running" as interrupted.
+// It does nothing while another process holds the lock (that op is live).
+// The daemon calls it at startup; pulls and undos also do it themselves.
+func (a *App) Recover() (int64, error) {
+	l, err := lock.TryAcquire(a.lockPath())
+	if errors.Is(err, lock.ErrBusy) {
+		return 0, nil
+	} else if err != nil {
+		return 0, err
+	}
+	defer l.Release()
+	return a.Store.MarkInterrupted()
+}

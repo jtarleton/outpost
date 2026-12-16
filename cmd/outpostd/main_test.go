@@ -4,17 +4,21 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/jtarleton/outpost/internal/backup"
 	"github.com/jtarleton/outpost/internal/config"
 	"github.com/jtarleton/outpost/internal/ops"
 	"github.com/jtarleton/outpost/internal/target"
+	"github.com/jtarleton/outpost/internal/testkit"
 )
 
 type harness struct {
@@ -23,7 +27,9 @@ type harness struct {
 	wd          string
 	stdin       string
 	interactive bool
-	db          *memDB
+	db          *testkit.Target
+	s3          *testkit.Store
+	listen      func(string) (net.Listener, error)
 }
 
 func (h *harness) deps() deps {
@@ -34,9 +40,10 @@ func (h *harness) deps() deps {
 		getwd:  func() (string, error) { return h.wd, nil },
 		http:   http.DefaultClient,
 		backups: func(context.Context, config.AWS) (backup.Store, error) {
-			return fakeStore{}, nil
+			return h.s3, nil
 		},
 		target: func(string, string) target.Target { return h.db },
+		listen: h.listen,
 	}
 }
 
@@ -47,7 +54,8 @@ func (h *harness) run(args ...string) int {
 }
 
 func newHarness(t *testing.T) *harness {
-	return &harness{env: map[string]string{}, wd: t.TempDir(), db: &memDB{content: "-- local\n"}}
+	wd := t.TempDir()
+	return &harness{env: map[string]string{}, wd: wd, db: testkit.NewTarget(wd, "-- local\n"), s3: fakeStore()}
 }
 
 func TestConfigValidate(t *testing.T) {
@@ -231,7 +239,7 @@ func TestPullCommand(t *testing.T) {
 		!strings.Contains(out, "backup   prod/db/site.sql.gz") {
 		t.Fatalf("dry run output:\n%s", out)
 	}
-	if !strings.Contains(h.db.content, "-- local") {
+	if !strings.Contains(h.db.DB(), "-- local") {
 		t.Fatal("dry run changed the DB")
 	}
 
@@ -252,8 +260,8 @@ func TestPullCommand(t *testing.T) {
 	if !strings.Contains(h.out.String(), ": succeeded") || !strings.Contains(h.err.String(), "✓ db_import") {
 		t.Fatalf("out %q err %q", h.out.String(), h.err.String())
 	}
-	if !strings.Contains(h.db.content, "INSERT INTO users") || strings.Contains(h.db.content, "SQL_LOG_BIN") {
-		t.Fatalf("db content %q", h.db.content)
+	if !strings.Contains(h.db.DB(), "INSERT INTO users") || strings.Contains(h.db.DB(), "SQL_LOG_BIN") {
+		t.Fatalf("db content %q", h.db.DB())
 	}
 	h.interactive = false
 
@@ -270,8 +278,8 @@ func TestPullCommand(t *testing.T) {
 	if code := h.run("undo", "--yes"); code != 0 {
 		t.Fatalf("undo exit %d: %s %s", code, h.out.String(), h.err.String())
 	}
-	if !strings.Contains(h.db.content, "-- local") || strings.Contains(h.db.content, "INSERT INTO users") {
-		t.Fatalf("undo didn't restore: %q", h.db.content)
+	if !strings.Contains(h.db.DB(), "-- local") || strings.Contains(h.db.DB(), "INSERT INTO users") {
+		t.Fatalf("undo didn't restore: %q", h.db.DB())
 	}
 }
 
@@ -286,4 +294,104 @@ func TestPullCommandUsage(t *testing.T) {
 	if code := h.run("undo", "--code", "--yes"); code != 1 || !strings.Contains(h.err.String(), "no code pull to undo") {
 		t.Fatalf("undo --code: exit %d %s", code, h.err.String())
 	}
+}
+
+func TestServe(t *testing.T) {
+	h := newProject(t)
+	h.env["DDEV_HOSTNAME"] = "example.ddev.site"
+	addrc := make(chan string, 1)
+	h.listen = func(string) (net.Listener, error) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err == nil {
+			addrc <- ln.Addr().String()
+		}
+		return ln, err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan int, 1)
+	errBuf := &syncBuffer{}
+	go func() {
+		d := h.deps()
+		d.stderr = errBuf
+		done <- run(ctx, []string{"serve"}, d)
+	}()
+	var addr string
+	select {
+	case addr = <-addrc:
+	case code := <-done:
+		t.Fatalf("serve exited %d: %s", code, errBuf.String())
+	case <-time.After(10 * time.Second):
+		t.Fatal("serve didn't listen")
+	}
+
+	secretPath := filepath.Join(h.wd, ".ddev", "outpost", "secret")
+	b, err := os.ReadFile(secretPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi, _ := os.Stat(secretPath); fi.Mode().Perm() != 0o600 {
+		t.Fatalf("secret mode %v", fi.Mode().Perm())
+	}
+	secret := strings.TrimSpace(string(b))
+	if strings.Contains(errBuf.String(), secret) {
+		t.Fatal("secret printed")
+	}
+
+	req, _ := http.NewRequest("GET", "http://"+addr+"/api/status", nil)
+	req.Header.Set("Authorization", "Bearer "+secret)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+
+	cancel()
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Fatalf("exit %d: %s", code, errBuf.String())
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("serve didn't stop")
+	}
+	if !strings.Contains(errBuf.String(), "generated an API secret") || !strings.Contains(errBuf.String(), "outpostd stopped") {
+		t.Fatalf("stderr: %s", errBuf.String())
+	}
+}
+
+func TestLoadSecret(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "secret")
+	os.WriteFile(p, []byte("short\n"), 0o600)
+	if _, _, err := loadSecret(p); err == nil {
+		t.Fatal("short secret accepted")
+	}
+	os.WriteFile(p, []byte(strings.Repeat("a", 40)+"\n"), 0o644)
+	s, created, err := loadSecret(p)
+	if err != nil || created || s != strings.Repeat("a", 40) {
+		t.Fatalf("%q %v %v", s, created, err)
+	}
+	if fi, _ := os.Stat(p); fi.Mode().Perm() != 0o600 {
+		t.Fatal("loose permissions not tightened")
+	}
+}
+
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
 }

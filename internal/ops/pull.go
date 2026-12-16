@@ -261,7 +261,7 @@ func (a *App) Pull(ctx context.Context, req plan.Request, actor string) (*store.
 	}
 	reqJSON, _ := json.Marshal(req)
 	planJSON, _ := json.Marshal(p)
-	opID, err := a.Store.CreateOp(store.Op{Name: name, Kind: "pull", Source: req.Source, Actor: actor,
+	opID, err := a.createOp(ctx, store.Op{Name: name, Kind: "pull", Source: req.Source, Actor: actor,
 		Request: reqJSON, Plan: planJSON, State: string(plan.StateRunning)})
 	if err != nil {
 		return nil, err
@@ -675,7 +675,7 @@ func (a *App) secrets() []string {
 			}
 		}
 	}
-	var out []string
+	out := append([]string(nil), a.Redact...)
 	for _, n := range names {
 		if v := a.Getenv(n); len(v) >= 6 {
 			out = append(out, v)

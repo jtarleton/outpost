@@ -9,8 +9,9 @@ Design: [docs/design.md](docs/design.md).
 
 ## Status
 
-Phase 1, steps 1–6 of 8 done: **config and validation**, **version probes**,
-**read-only commands**, **DB pull with snapshot and undo**, **files**, **code**.
+Phase 1, steps 1–7 of 8 done: **config and validation**, **version probes**,
+**read-only commands**, **DB pull with snapshot and undo**, **files**, **code**,
+**serve + SSE**.
 
     outpostd status [--json]            what's local, plus code/DB mismatch warnings
     outpostd sources [--json] [NAME]    latest backup, commit live then and now, distance from HEAD
@@ -20,6 +21,7 @@ Phase 1, steps 1–6 of 8 done: **config and validation**, **version probes**,
                                         also check out the commit live when the backup was taken
                                         (branch outpost/prod-<sha7>), then composer install
     outpostd undo [--code] / snapshots / history
+    outpostd serve                      HTTP API + SSE (see docs/api.md)
 
 A DB pull streams S3 → gunzip → SQL filter (GTID, SQL_LOG_BIN, DEFINER) →
 mysql; no dump touches disk. Any failure between dropping the tables and
@@ -55,6 +57,8 @@ passwords) and never echoes the value back. AWS access is by profile name only.
     internal/sqlfilter  streaming mysqldump rewrite for Aurora → local
     internal/target     where a pull lands; target/ddev runs mysql/drush in the web container
     internal/lock       flock single-flight guard shared by CLI and daemon
+    internal/events     SSE hub: monotonic ids, ring buffer, Last-Event-ID replay
+    internal/api        HTTP: bearer auth, read-only tokens, CORS, JSON + SSE
     internal/ops        operations and read models shared by CLI and daemon
     schema              JSON Schema for .outpost.yml (embedded)
 

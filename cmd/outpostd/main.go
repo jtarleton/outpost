@@ -8,10 +8,12 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/jtarleton/outpost/internal/backup"
@@ -41,6 +43,7 @@ Usage:
                                               restore the snapshot the last pull took;
                                               --code returns to the branch before the last code pull
   outpostd history [--json] [--limit N]       what ran, and how it ended
+  outpostd serve [--addr :8765]               HTTP API + SSE for the dashboard (DDEV daemon)
   outpostd config validate [-f FILE]          check .outpost.yml (exit 1 on problems)
   outpostd config schema                      print the JSON Schema for .outpost.yml
   outpostd version
@@ -58,10 +61,11 @@ type deps struct {
 	http           *http.Client
 	backups        func(context.Context, config.AWS) (backup.Store, error)
 	target         func(root, docroot string) target.Target
+	listen         func(addr string) (net.Listener, error)
 }
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	clients := &backup.Clients{}
@@ -74,6 +78,7 @@ func main() {
 			return clients.For(ctx, a)
 		},
 		target: func(root, docroot string) target.Target { return ddev.New(root, docroot) },
+		listen: netListen,
 	}
 	os.Exit(run(ctx, os.Args[1:], d))
 }
@@ -92,7 +97,7 @@ func run(ctx context.Context, args []string, d deps) int {
 		return 0
 	case "config":
 		return runConfig(args[1:], d)
-	case "status", "sources", "pull", "undo", "snapshots", "history":
+	case "status", "sources", "pull", "undo", "snapshots", "history", "serve":
 		if d.getenv("IS_DDEV_PROJECT") != "true" {
 			fmt.Fprintln(d.stderr, "outpostd runs only inside a DDEV web container (IS_DDEV_PROJECT is not true); use `ddev outpost "+args[0]+"`")
 			return 1
@@ -114,6 +119,8 @@ func run(ctx context.Context, args []string, d deps) int {
 			return runUndo(ctx, app, args[1:], d)
 		case "snapshots":
 			return runSnapshots(app, args[1:], d)
+		case "serve":
+			return runServe(ctx, app, args[1:], d)
 		default:
 			return runHistory(app, args[1:], d)
 		}
