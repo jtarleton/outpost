@@ -137,6 +137,13 @@ func TestDBInfo(t *testing.T) {
 			if !contains(cmd.Env, "MYSQL_PWD=db") {
 				t.Errorf("password not passed via env: %v", cmd.Env)
 			}
+			// ~/.my.cnf in DDEV names root and root's password, which would
+			// beat MYSQL_PWD; --defaults-file (first) keeps it out.
+			if len(cmd.Args) == 0 || !strings.HasPrefix(cmd.Args[0], "--defaults-file=") {
+				t.Errorf("--defaults-file is not the first argument: %v", cmd.Args)
+			} else if b, err := os.ReadFile(strings.TrimPrefix(cmd.Args[0], "--defaults-file=")); err != nil || strings.Contains(string(b), "password") || strings.Contains(string(b), "user") {
+				t.Errorf("options file unreadable or holds credentials: %q %v", b, err)
+			}
 		}
 	}
 }

@@ -200,7 +200,7 @@ func Build(r Request, f Facts) (Plan, *Refusal) {
 	case doCode && f.TreeDirty && !r.Stash:
 		return refuse(RefuseDirtyTree, "working tree has uncommitted changes; commit them or pass --stash")
 	case (r.DB || (r.Files && f.FilesStrategy == FilesSync)) && !f.AWSOK:
-		return refuse(RefuseAWS, "AWS credentials can't read source %s; check AWS_PROFILE (and `aws sso login` on the host)", r.Source)
+		return refuse(RefuseAWS, "AWS credentials can't read source %s; check the source's aws.profile in .outpost.yml, or AWS_PROFILE (and `aws sso login` on the host)", r.Source)
 	case doCode && !f.GitRemoteOK:
 		return refuse(RefuseGitRemote, "git remote for %s is unreachable; check `ddev auth ssh`", r.Source)
 	case r.DB && !f.DBCompatible && !r.AllowIncompatibleDB:

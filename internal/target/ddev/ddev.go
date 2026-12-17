@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/jtarleton/outpost/internal/target"
 )
@@ -56,6 +57,9 @@ type DDEV struct {
 	Docroot string // relative to Root
 	Conn    Conn
 	Run     Runner
+
+	optsOnce sync.Once
+	optsFile string
 }
 
 // New returns a DDEV target for a project root.
@@ -77,11 +81,47 @@ func (d *DDEV) Paths() target.Paths {
 	}
 }
 
+// clientOptions replaces the option files the mysql client would otherwise
+// read. DDEV's ~/.my.cnf sets [client] user=root and root's password, and an
+// option file's password beats MYSQL_PWD, so the client would log in as "db"
+// with root's password and be refused. This file keeps what DDEV's has that
+// matters (charset; MariaDB clients skip TLS verification against host db)
+// and holds no credentials.
+const clientOptions = `# Written by outpostd for its own mysql/mysqldump calls; no credentials.
+[client]
+default-character-set=utf8mb4
+[client-mariadb]
+disable-ssl-verify-server-cert
+`
+
+// optionsFile writes clientOptions once per target, or returns "" if it
+// can't (the client then falls back to its usual option files).
+func (d *DDEV) optionsFile() string {
+	d.optsOnce.Do(func() {
+		f, err := os.CreateTemp("", "outpost-mysql-*.cnf")
+		if err != nil {
+			return
+		}
+		_, werr := f.WriteString(clientOptions)
+		if cerr := f.Close(); werr != nil || cerr != nil {
+			_ = os.Remove(f.Name())
+			return
+		}
+		d.optsFile = f.Name()
+	})
+	return d.optsFile
+}
+
 // connArgs are the client flags; the password travels in MYSQL_PWD rather
 // than argv so it never shows in a process list (it's DDEV's public default,
-// but the habit matters for other connections).
+// but the habit matters for other connections). --defaults-file must come
+// first.
 func (d *DDEV) connArgs() []string {
-	return []string{"--host=" + d.Conn.Host, "--port=" + d.Conn.Port, "--user=" + d.Conn.User}
+	args := []string{"--host=" + d.Conn.Host, "--port=" + d.Conn.Port, "--user=" + d.Conn.User}
+	if f := d.optionsFile(); f != "" {
+		args = append([]string{"--defaults-file=" + f}, args...)
+	}
+	return args
 }
 
 func (d *DDEV) env() []string { return []string{"MYSQL_PWD=" + d.Conn.Password} }
