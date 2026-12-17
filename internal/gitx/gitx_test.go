@@ -334,7 +334,7 @@ func TestStateNotARepository(t *testing.T) {
 	}
 	dir := t.TempDir()
 	_, err := Git{Dir: dir, Env: append(testEnv, "GIT_CEILING_DIRECTORIES="+filepath.Dir(dir))}.State(context.Background())
-	if !errors.Is(err, ErrNotRepository) || strings.Contains(err.Error(), "fatal") {
+	if !errors.Is(err, ErrNotRepository) || strings.Contains(err.Error(), "fatal") || strings.Count(err.Error(), "git checkout") != 1 {
 		t.Fatalf("err = %v", err)
 	}
 }

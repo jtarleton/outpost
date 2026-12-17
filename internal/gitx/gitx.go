@@ -32,6 +32,12 @@ var ErrNotRepository = errors.New("not a git checkout")
 // ErrUnknownCommit means the SHA isn't in the local repository (fetch first).
 var ErrUnknownCommit = errors.New("commit not found locally")
 
+// notRepoError names the directory; errors.Is matches ErrNotRepository.
+type notRepoError struct{ dir string }
+
+func (e notRepoError) Error() string   { return e.dir + " isn't a git checkout" }
+func (e notRepoError) Is(t error) bool { return t == ErrNotRepository }
+
 // AmbiguousError lists the candidates so the message can show them.
 type AmbiguousError struct {
 	Short      string
@@ -91,7 +97,7 @@ func (g Git) State(ctx context.Context) (State, error) {
 	if err != nil {
 		var ce *CmdError
 		if errors.As(err, &ce) && strings.Contains(ce.Stderr, "not a git repository") {
-			return s, fmt.Errorf("%s isn't a git checkout: %w", g.Dir, ErrNotRepository)
+			return s, notRepoError{g.Dir}
 		}
 		return s, fmt.Errorf("read HEAD: %w", err)
 	}
