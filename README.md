@@ -78,3 +78,8 @@ passwords) and never echoes the value back. AWS access is by profile name only.
     OUTPOST_S3_ENDPOINT=http://127.0.0.1:9090 AWS_ACCESS_KEY_ID=test \
       AWS_SECRET_ACCESS_KEY=test AWS_REGION=us-east-1 \
       OUTPOST_TEST_MYSQL_HOST=127.0.0.1 go test -tags integration ./...
+
+## License
+
+Apache License 2.0; see [LICENSE](LICENSE). The Drupal dashboard module,
+[Outpost](https://www.drupal.org/project/outpost), is GPL-2.0-or-later.
