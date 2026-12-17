@@ -144,3 +144,4 @@ func (t *Target) Drush(_ context.Context, log io.Writer, args ...string) error {
 }
 func (t *Target) Exec(context.Context, io.Writer, []string, string, ...string) error { return nil }
 func (t *Target) SetMaintenance(context.Context, io.Writer, bool) error              { return nil }
+func (t *Target) ConfigData(context.Context, string) ([]byte, bool, error)           { return nil, false, nil }

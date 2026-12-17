@@ -42,6 +42,9 @@ type fakeTarget struct {
 	collationOK bool
 	imports     int
 	blockImport chan struct{} // if set, Import waits on it (or ctx)
+	// config is what ConfigData returns once something has been imported;
+	// nil means the imported database has no such row.
+	config map[string]string
 }
 
 func newFakeTarget(root string) *fakeTarget {
@@ -144,6 +147,16 @@ func (f *fakeTarget) SetMaintenance(ctx context.Context, log io.Writer, on bool)
 		v = "1"
 	}
 	return f.Drush(ctx, log, "state:set", "system.maintenance_mode", v)
+}
+
+func (f *fakeTarget) ConfigData(_ context.Context, name string) ([]byte, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.fail("config"); err != nil {
+		return nil, false, err
+	}
+	v, ok := f.config[name]
+	return []byte(v), ok, nil
 }
 
 func (f *fakeTarget) drushCmds() []string {

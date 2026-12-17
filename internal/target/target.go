@@ -44,4 +44,8 @@ type Target interface {
 	// Exec runs a program in the project root.
 	Exec(ctx context.Context, log io.Writer, env []string, name string, args ...string) error
 	SetMaintenance(ctx context.Context, log io.Writer, on bool) error
+	// ConfigData returns the stored data of one config object from the
+	// site database's config table, or found=false if there's no such row
+	// (or no config table: the database isn't a Drupal site).
+	ConfigData(ctx context.Context, name string) (data []byte, found bool, err error)
 }

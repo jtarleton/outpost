@@ -7,6 +7,7 @@ package ddev
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -160,6 +161,29 @@ func (d *DDEV) DBInfo(ctx context.Context) (target.DBInfo, error) {
 		info.CollationOK = true
 	}
 	return info, nil
+}
+
+func (d *DDEV) ConfigData(ctx context.Context, name string) ([]byte, bool, error) {
+	exists, err := d.query(ctx, "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'config'")
+	if err != nil {
+		return nil, false, err
+	}
+	if len(exists) != 1 || len(exists[0]) != 1 || exists[0][0] == "0" {
+		return nil, false, nil
+	}
+	// HEX keeps the serialized data intact through the tab-separated output.
+	rows, err := d.query(ctx, "SELECT HEX(data) FROM config WHERE collection = '' AND name = '"+strings.ReplaceAll(strings.ReplaceAll(name, `\`, `\\`), "'", "''")+"'")
+	if err != nil {
+		return nil, false, err
+	}
+	if len(rows) == 0 || len(rows[0]) == 0 {
+		return nil, false, nil
+	}
+	b, err := hex.DecodeString(rows[0][0])
+	if err != nil {
+		return nil, false, fmt.Errorf("config %s: %w", name, err)
+	}
+	return b, true, nil
 }
 
 // QuoteIdent backtick-quotes a MySQL identifier.

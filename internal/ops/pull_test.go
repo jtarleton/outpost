@@ -3,7 +3,9 @@ package ops
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -476,5 +478,106 @@ func TestLineWriter(t *testing.T) {
 	w.Flush()
 	if len(lines) != 4 || lines[1] != "two with [redacted]" || lines[2] != "partial" || len(lines[3]) > maxLogLine+len("…") {
 		t.Fatalf("lines = %q", lines)
+	}
+}
+
+// writeExtensions puts .info.yml files for the given machine names under the
+// fixture's docroot.
+func writeExtensions(t *testing.T, f *fixture, names ...string) {
+	t.Helper()
+	for _, n := range names {
+		p := filepath.Join(f.db.Paths().Docroot, "modules", n, n+".info.yml")
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		os.WriteFile(p, []byte("name: "+n+"\n"), 0o644)
+	}
+}
+
+const otherSiteExtensions = `a:3:{s:6:"module";a:3:{s:5:"block";i:0;s:11:"block_field";i:0;s:7:"slipway";i:0;}s:5:"theme";a:1:{s:10:"knowles_jt";i:0;}s:7:"profile";s:8:"standard";}`
+
+func TestPullRefusesAnotherSitesBackup(t *testing.T) {
+	f := newFixture(t)
+	writeExtensions(t, f, "block")
+	f.db.config = map[string]string{"core.extension": otherSiteExtensions}
+	before := f.db.db()
+
+	op, err := f.app.Pull(context.Background(), dbPull(), "cli")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if op.State != string(plan.StateRolledBack) || !strings.Contains(op.Error, "restored snapshot") {
+		t.Fatalf("op = %s %q\n%s", op.State, op.Error, stepStates(op))
+	}
+	for _, want := range []string{"db_import: the backup's site enables 3 modules or themes", "module block_field, module slipway, theme knowles_jt"} {
+		if !strings.Contains(op.Error, want) {
+			t.Fatalf("error %q lacks %q", op.Error, want)
+		}
+	}
+	if got := f.db.db(); got != before {
+		t.Fatalf("DB not restored:\n%q", got)
+	}
+	if f.db.maintenance {
+		t.Fatal("maintenance mode was turned on")
+	}
+	for _, c := range f.db.drushCmds() {
+		if c == "deploy" || c == "sql:sanitize" {
+			t.Fatalf("drush %s ran: %v", c, f.db.drushCmds())
+		}
+	}
+}
+
+func TestPullMissingListIsCapped(t *testing.T) {
+	f := newFixture(t)
+	writeExtensions(t, f, "node")
+	mods := ""
+	for i := 0; i < 12; i++ {
+		n := fmt.Sprintf("m%02d", i)
+		mods += fmt.Sprintf(`s:%d:"%s";i:0;`, len(n), n)
+	}
+	f.db.config = map[string]string{"core.extension": `a:1:{s:6:"module";a:12:{` + mods + `}}`}
+	op, _ := f.app.Pull(context.Background(), dbPull(), "cli")
+	if !strings.Contains(op.Error, "module m07 and 4 more") || strings.Contains(op.Error, "m08") {
+		t.Fatalf("error = %q", op.Error)
+	}
+}
+
+func TestPullAcceptsMatchingCodebase(t *testing.T) {
+	f := newFixture(t)
+	writeExtensions(t, f, "block", "block_field", "slipway", "standard", "knowles_jt")
+	f.db.config = map[string]string{"core.extension": otherSiteExtensions}
+	op, err := f.app.Pull(context.Background(), dbPull(), "cli")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if op.State != string(plan.StateSucceeded) {
+		t.Fatalf("op = %s %q\n%s", op.State, op.Error, stepStates(op))
+	}
+}
+
+func TestPullExtensionCheckProblemsDontBlock(t *testing.T) {
+	cases := []struct {
+		name   string
+		inject func(f *fixture)
+	}{
+		{"config unreadable", func(f *fixture) {
+			f.db.config = map[string]string{"core.extension": otherSiteExtensions}
+			f.db.failOn["config"] = 1
+		}},
+		{"config unparseable", func(f *fixture) { f.db.config = map[string]string{"core.extension": "{json}"} }},
+		{"no drupal on disk", func(f *fixture) { f.db.config = map[string]string{"core.extension": otherSiteExtensions} }},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			c.inject(f)
+			op, err := f.app.Pull(context.Background(), dbPull(), "cli")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if op.State != string(plan.StateSucceeded) {
+				t.Fatalf("op = %s %q", op.State, op.Error)
+			}
+		})
 	}
 }

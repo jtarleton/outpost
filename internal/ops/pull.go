@@ -16,6 +16,7 @@ import (
 
 	"github.com/jtarleton/outpost/internal/backup"
 	"github.com/jtarleton/outpost/internal/config"
+	"github.com/jtarleton/outpost/internal/drupal"
 	"github.com/jtarleton/outpost/internal/lock"
 	"github.com/jtarleton/outpost/internal/plan"
 	"github.com/jtarleton/outpost/internal/probe"
@@ -473,7 +474,53 @@ func (r *run) importBackup(ctx context.Context) (any, error) {
 	if size > 0 && pr.n != size {
 		return stats, fmt.Errorf("read %d of %d bytes", pr.n, size)
 	}
-	return map[string]any{"key": b.Key, "bytes": pr.n, "filter": stats}, nil
+	detail := map[string]any{"key": b.Key, "bytes": pr.n, "filter": stats}
+	if err := r.checkExtensions(ctx); err != nil {
+		return detail, err
+	}
+	return detail, nil
+}
+
+// maxMissingShown caps how many missing extensions the error names.
+const maxMissingShown = 8
+
+// checkExtensions fails the import when the imported site enables modules or
+// themes this codebase doesn't have, as when the backup is another site's.
+// Left in place, such a database can't run drush deploy, and Drupal can't
+// even draw its maintenance page; failing here rolls back to the snapshot
+// before maintenance mode or Drush are touched.
+func (r *run) checkExtensions(ctx context.Context) error {
+	data, found, err := r.a.Target.ConfigData(ctx, "core.extension")
+	if err != nil {
+		r.log.Line("warning: couldn't read core.extension to check modules and themes: " + err.Error())
+		return nil
+	}
+	if !found {
+		r.log.Line("note: the backup has no core.extension config; skipped the module and theme check")
+		return nil
+	}
+	ext, err := drupal.ParseCoreExtension(data)
+	if err != nil {
+		r.log.Line("warning: couldn't check modules and themes: " + err.Error())
+		return nil
+	}
+	avail, err := drupal.Available(r.a.Target.Paths().Docroot)
+	if err != nil {
+		r.log.Line("warning: couldn't list this codebase's modules and themes: " + err.Error())
+		return nil
+	}
+	missing := ext.Missing(avail)
+	if len(missing) == 0 {
+		r.log.Line(fmt.Sprintf("checked: this codebase has all %d modules and %d themes the backup enables", len(ext.Modules), len(ext.Themes)))
+		return nil
+	}
+	shown := missing
+	more := ""
+	if len(shown) > maxMissingShown {
+		shown, more = shown[:maxMissingShown], fmt.Sprintf(" and %d more", len(missing)-maxMissingShown)
+	}
+	return fmt.Errorf("the backup's site enables %d modules or themes this codebase doesn't have (%s%s): it's probably another site's backup, or newer code than is checked out here; pull it into a checkout of that site's code, or pull its code too",
+		len(missing), strings.Join(shown, ", "), more)
 }
 
 // errImportStopped unblocks the filter if mysql exits before reading all.
