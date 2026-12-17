@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -278,5 +279,62 @@ func TestStashAndCheckout(t *testing.T) {
 	}
 	if g.BranchHead(ctx, "nope") != "" {
 		t.Fatal("missing branch has a head")
+	}
+}
+
+func TestCommit(t *testing.T) {
+	g, dir := newRepo(t)
+	sha := commit(t, g, dir, "a.txt", "one")
+	c, err := g.Commit(context.Background(), sha[:7])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.SHA != sha || c.Subject != "a.txt one" || c.Time.IsZero() {
+		t.Fatalf("got %+v", c)
+	}
+	if _, err := g.Commit(context.Background(), "0000000"); err == nil {
+		t.Fatal("no error for an unknown commit")
+	}
+}
+
+func TestBranchesContaining(t *testing.T) {
+	g, dir := newRepo(t)
+	c1 := commit(t, g, dir, "a.txt", "one")
+	c2 := commit(t, g, dir, "a.txt", "two")
+	must(t, g, "branch", "feature", c1)
+	// A fake remote-tracking branch, its HEAD alias, and a remote copy of a
+	// local branch (listed once, as local).
+	must(t, g, "update-ref", "refs/remotes/origin/release", c2)
+	must(t, g, "update-ref", "refs/remotes/origin/main", c2)
+	must(t, g, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+
+	got, err := g.BranchesContaining(context.Background(), c1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []BranchTip{
+		{Name: "feature", AtTip: true},
+		{Name: "main"},
+		{Name: "release", Remote: true},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v\nwant %+v", got, want)
+	}
+	if !g.IsTag(context.Background(), "nope") {
+		must(t, g, "tag", "v1", c1)
+		if !g.IsTag(context.Background(), "v1") {
+			t.Fatal("v1 is a tag")
+		}
+	}
+}
+
+func TestStateNotARepository(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	dir := t.TempDir()
+	_, err := Git{Dir: dir, Env: append(testEnv, "GIT_CEILING_DIRECTORIES="+filepath.Dir(dir))}.State(context.Background())
+	if !errors.Is(err, ErrNotRepository) || strings.Contains(err.Error(), "fatal") {
+		t.Fatalf("err = %v", err)
 	}
 }

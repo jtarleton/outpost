@@ -424,7 +424,7 @@ func (r *run) recordDB() error {
 		OpID: r.opID, At: r.a.now(),
 	}
 	if p := r.g.pairing; p != nil {
-		l.BackupSHA, l.BackupRelease, l.SHAProbe = p.SHA, p.Release, p.Probe
+		l.BackupSHA, l.BackupRelease, l.BackupRef, l.SHAProbe = p.SHA, p.Release, p.Ref, p.Probe
 		l.SHAConfidence, l.SHAReason = string(p.Confidence), p.Reason
 	}
 	return r.a.Store.SetLocalDB(l)

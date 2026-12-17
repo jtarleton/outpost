@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"path/filepath"
 	"testing"
 	"time"
@@ -61,7 +62,7 @@ func TestLocalDBRoundTrip(t *testing.T) {
 	bt := time.Date(2026, 12, 16, 3, 0, 0, 0, time.UTC)
 	want := LocalDB{
 		Source: "prod", Bucket: "outpost-dummy-bucket", BackupKey: "dummy/prod/db/x.sql.gz",
-		BackupTime: bt, BackupTimeSrc: "key", BackupSHA: "fd9f43a", BackupRelease: "v1",
+		BackupTime: bt, BackupTimeSrc: "key", BackupSHA: "fd9f43a", BackupRelease: "v1", BackupRef: "main",
 		SHAProbe: "github_deployments", SHAConfidence: "confirmed", Sanitized: true,
 		At: bt.Add(time.Hour),
 	}
@@ -131,5 +132,44 @@ func TestRunning(t *testing.T) {
 	o, err := db.Running()
 	if err != nil || o == nil || o.Name != "pull-prod-db-2" || o.Step != "db_import" || o.StartedAt.IsZero() {
 		t.Fatalf("%+v %v", o, err)
+	}
+}
+
+// A state.db from before backup_ref existed gains the column on Open and
+// keeps its row.
+func TestMigrationAddsBackupRef(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.db")
+	old, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = old.Exec(`CREATE TABLE local_db (
+		id INTEGER PRIMARY KEY CHECK (id = 1), source TEXT NOT NULL, bucket TEXT NOT NULL DEFAULT '',
+		backup_key TEXT NOT NULL, backup_time TEXT NOT NULL, backup_time_src TEXT NOT NULL DEFAULT '',
+		backup_sha TEXT NOT NULL DEFAULT '', backup_release TEXT NOT NULL DEFAULT '',
+		sha_probe TEXT NOT NULL DEFAULT '', sha_confidence TEXT NOT NULL DEFAULT 'unknown',
+		sha_reason TEXT NOT NULL DEFAULT '', sanitized INTEGER NOT NULL DEFAULT 0,
+		op_id INTEGER, at TEXT NOT NULL);
+		INSERT INTO local_db (id, source, backup_key, backup_time, backup_sha, at)
+		VALUES (1, 'prod', 'k.sql.gz', '2026-12-16T03:00:00.000Z', 'fd9f43a', '2026-12-16T04:00:00.000Z');`)
+	old.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	got, err := db.GetLocalDB()
+	if err != nil || got == nil || got.BackupSHA != "fd9f43a" || got.BackupRef != "" {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	got.BackupRef = "main"
+	if err := db.SetLocalDB(*got); err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := db.GetLocalDB(); again.BackupRef != "main" {
+		t.Fatalf("ref not stored: %+v", again)
 	}
 }

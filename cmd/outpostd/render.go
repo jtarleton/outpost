@@ -38,6 +38,25 @@ func commitLabel(release, sha string) string {
 	return release + " @ " + gitx.Short(sha)
 }
 
+// codeLabel is a deploy ID with what else is known: release, commit date
+// and subject. fallback is used when there's no CodeRef.
+func codeLabel(c *ops.CodeRef, fallback string) string {
+	if c == nil {
+		return fallback
+	}
+	s := c.DeployID
+	if c.Release != "" && c.Release != c.Branch {
+		s += " (" + c.Release + ")"
+	}
+	if !c.Time.IsZero() {
+		s += " · committed " + ts(c.Time)
+	}
+	if c.Subject != "" {
+		s += " · " + c.Subject
+	}
+	return s
+}
+
 func renderStatus(w io.Writer, st ops.Status) {
 	fmt.Fprintf(w, "Project  %s\n", st.Project)
 
@@ -53,7 +72,7 @@ func renderStatus(w io.Writer, st ops.Status) {
 		if g.Dirty {
 			dirty = fmt.Sprintf("  — dirty, %d changed", g.DirtyFiles)
 		}
-		fmt.Fprintf(w, "Code     %s @ %s%s\n", where, gitx.Short(g.Head), dirty)
+		fmt.Fprintf(w, "Code     %s%s\n", codeLabel(st.Code, where+" @ "+gitx.Short(g.Head)), dirty)
 	}
 
 	if db := st.DB; db == nil {
@@ -65,7 +84,7 @@ func renderStatus(w io.Writer, st ops.Status) {
 		}
 		fmt.Fprintf(w, "DB       %s · %s · backup %s (%s) · %s\n", db.Source, db.BackupKey, ts(db.BackupTime), db.BackupTimeSrc, san)
 		if db.BackupSHA != "" {
-			fmt.Fprintf(w, "         commit then: %s (%s, %s)\n", commitLabel(db.BackupRelease, db.BackupSHA), db.SHAProbe, db.SHAConfidence)
+			fmt.Fprintf(w, "         code then: %s (%s, %s)\n", codeLabel(st.DBCode, commitLabel(db.BackupRelease, db.BackupSHA)), db.SHAProbe, db.SHAConfidence)
 		}
 		fmt.Fprintf(w, "         pulled %s\n", ts(db.At))
 	}
@@ -106,7 +125,7 @@ func renderSources(w io.Writer, views []ops.SourceView) {
 			fmt.Fprintf(w, "  backup  %s · %s (%s) · %s%s\n", b.Key, ts(b.Time), b.TimeSource, humanBytes(b.Size), san)
 			if p := v.BackupCommit; p != nil {
 				if p.SHA != "" {
-					line := fmt.Sprintf("          live then: %s (%s)", commitLabel(p.Release, p.SHA), p.Confidence)
+					line := fmt.Sprintf("          live then: %s (%s)", codeLabel(v.BackupCode, commitLabel(p.Release, p.SHA)), p.Confidence)
 					if p.Confidence == probe.ConfidenceAmbiguous {
 						line += " — " + p.Reason
 					}
@@ -129,7 +148,7 @@ func renderSources(w io.Writer, views []ops.SourceView) {
 			if !l.Since.IsZero() {
 				since = " since " + ts(l.Since)
 			}
-			fmt.Fprintf(w, "  live    %s%s (%s)\n", commitLabel(l.Release, l.SHA), since, l.Probe)
+			fmt.Fprintf(w, "  live    %s%s (%s)\n", codeLabel(v.LiveCode, commitLabel(l.Release, l.SHA)), since, l.Probe)
 		} else {
 			fmt.Fprintf(w, "  live    unknown: %s\n", v.LiveErr)
 		}

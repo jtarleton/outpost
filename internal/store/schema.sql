@@ -70,6 +70,7 @@ CREATE TABLE IF NOT EXISTS local_db (
     backup_time_src TEXT NOT NULL DEFAULT '',
     backup_sha      TEXT NOT NULL DEFAULT '',
     backup_release  TEXT NOT NULL DEFAULT '',
+    backup_ref      TEXT NOT NULL DEFAULT '',
     sha_probe       TEXT NOT NULL DEFAULT '',
     sha_confidence  TEXT NOT NULL DEFAULT 'unknown',
     sha_reason      TEXT NOT NULL DEFAULT '',

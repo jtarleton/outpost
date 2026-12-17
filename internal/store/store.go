@@ -53,7 +53,9 @@ func Open(path string) (*DB, error) {
 }
 
 // migrations evolve existing tables; each must be safe to re-run.
-var migrations = []string{}
+var migrations = []string{
+	`ALTER TABLE local_db ADD COLUMN backup_ref TEXT NOT NULL DEFAULT ''`,
+}
 
 func migrate(db *sql.DB) error {
 	for _, stmt := range migrations {
@@ -154,6 +156,8 @@ type LocalDB struct {
 	BackupTimeSrc string    `json:"backup_time_source,omitempty"`
 	BackupSHA     string    `json:"backup_sha,omitempty"`
 	BackupRelease string    `json:"backup_release,omitempty"`
+	// BackupRef is the branch (or tag) deployed when the backup was taken.
+	BackupRef     string    `json:"backup_ref,omitempty"`
 	SHAProbe      string    `json:"sha_probe,omitempty"`
 	SHAConfidence string    `json:"sha_confidence"`
 	SHAReason     string    `json:"sha_reason,omitempty"`
@@ -172,17 +176,18 @@ func (d *DB) SetLocalDB(l LocalDB) error {
 	}
 	_, err := d.Exec(`
 		INSERT INTO local_db (id, source, bucket, backup_key, backup_time, backup_time_src, backup_sha,
-			backup_release, sha_probe, sha_confidence, sha_reason, sanitized, op_id, at)
-		VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, 0), ?)
+			backup_release, backup_ref, sha_probe, sha_confidence, sha_reason, sanitized, op_id, at)
+		VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, 0), ?)
 		ON CONFLICT(id) DO UPDATE SET
 			source=excluded.source, bucket=excluded.bucket, backup_key=excluded.backup_key,
 			backup_time=excluded.backup_time, backup_time_src=excluded.backup_time_src,
 			backup_sha=excluded.backup_sha, backup_release=excluded.backup_release,
+			backup_ref=excluded.backup_ref,
 			sha_probe=excluded.sha_probe, sha_confidence=excluded.sha_confidence,
 			sha_reason=excluded.sha_reason, sanitized=excluded.sanitized,
 			op_id=excluded.op_id, at=excluded.at`,
 		l.Source, l.Bucket, l.BackupKey, fmtTime(l.BackupTime), l.BackupTimeSrc, l.BackupSHA,
-		l.BackupRelease, l.SHAProbe, l.SHAConfidence, l.SHAReason, l.Sanitized, l.OpID, fmtTime(l.At))
+		l.BackupRelease, l.BackupRef, l.SHAProbe, l.SHAConfidence, l.SHAReason, l.Sanitized, l.OpID, fmtTime(l.At))
 	if err != nil {
 		return fmt.Errorf("record local db: %w", err)
 	}
@@ -196,9 +201,9 @@ func (d *DB) GetLocalDB() (*LocalDB, error) {
 	var op sql.NullInt64
 	err := d.QueryRow(`
 		SELECT source, bucket, backup_key, backup_time, backup_time_src, backup_sha, backup_release,
-			sha_probe, sha_confidence, sha_reason, sanitized, op_id, at
+			backup_ref, sha_probe, sha_confidence, sha_reason, sanitized, op_id, at
 		FROM local_db WHERE id = 1`).Scan(&l.Source, &l.Bucket, &l.BackupKey, &bt, &l.BackupTimeSrc,
-		&l.BackupSHA, &l.BackupRelease, &l.SHAProbe, &l.SHAConfidence, &l.SHAReason, &l.Sanitized, &op, &at)
+		&l.BackupSHA, &l.BackupRelease, &l.BackupRef, &l.SHAProbe, &l.SHAConfidence, &l.SHAReason, &l.Sanitized, &op, &at)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

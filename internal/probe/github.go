@@ -39,7 +39,7 @@ func (g *GitHub) Live(ctx context.Context) (Result, error) {
 		return Result{}, fmt.Errorf("no successful deployments to environment %q", g.Environment)
 	}
 	d := ds[0]
-	return Result{Release: d.Release, SHA: d.SHA, Since: d.LiveAt}, nil
+	return Result{Release: d.Release, SHA: d.SHA, Ref: d.Ref, Since: d.LiveAt}, nil
 }
 
 // LiveAt scans back until it has a successful deployment older than the

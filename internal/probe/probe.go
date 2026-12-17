@@ -26,6 +26,8 @@ type Result struct {
 	Probe   string // driver that answered
 	Release string // optional human label, e.g. WidgetCo.v2026.12.1
 	SHA     string // as reported; may be short, resolve with git later
+	// Ref is the branch (or tag) that was deployed, if the probe knows.
+	Ref string
 	// Since is when this commit went live, if the probe knows (deployments do).
 	Since time.Time
 }

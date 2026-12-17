@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Git runs git in one working tree.
@@ -24,6 +25,9 @@ type Git struct {
 
 // ErrAmbiguous means a short SHA names more than one commit.
 var ErrAmbiguous = errors.New("ambiguous short SHA")
+
+// ErrNotRepository means the directory isn't inside a git work tree.
+var ErrNotRepository = errors.New("not a git checkout")
 
 // ErrUnknownCommit means the SHA isn't in the local repository (fetch first).
 var ErrUnknownCommit = errors.New("commit not found locally")
@@ -85,6 +89,10 @@ func (g Git) State(ctx context.Context) (State, error) {
 	var s State
 	head, err := g.run(ctx, "rev-parse", "--verify", "HEAD")
 	if err != nil {
+		var ce *CmdError
+		if errors.As(err, &ce) && strings.Contains(ce.Stderr, "not a git repository") {
+			return s, fmt.Errorf("%s isn't a git checkout: %w", g.Dir, ErrNotRepository)
+		}
 		return s, fmt.Errorf("read HEAD: %w", err)
 	}
 	s.Head = head
@@ -260,4 +268,80 @@ func (g Git) BranchHead(ctx context.Context, branch string) string {
 		return ""
 	}
 	return sha
+}
+
+// Commit is a commit's identity for display.
+type Commit struct {
+	SHA     string    `json:"sha"`
+	Time    time.Time `json:"time"` // committer date
+	Subject string    `json:"subject"`
+}
+
+// Commit reads one commit's full SHA, committer date and subject.
+func (g Git) Commit(ctx context.Context, rev string) (Commit, error) {
+	out, err := g.run(ctx, "log", "-1", "--no-show-signature", "--format=%H%x00%cI%x00%s", rev, "--")
+	if err != nil {
+		return Commit{}, err
+	}
+	f := strings.SplitN(out, "\x00", 3)
+	if len(f) != 3 {
+		return Commit{}, fmt.Errorf("unexpected git log output %q", out)
+	}
+	t, err := time.Parse(time.RFC3339, f[1])
+	if err != nil {
+		return Commit{}, fmt.Errorf("commit date %q: %w", f[1], err)
+	}
+	return Commit{SHA: f[0], Time: t, Subject: f[2]}, nil
+}
+
+// BranchTip is a branch that contains a commit.
+type BranchTip struct {
+	Name   string // without refs/heads/ or refs/remotes/<remote>/
+	Remote bool
+	AtTip  bool // the commit is the branch's tip
+}
+
+// BranchesContaining lists local and remote-tracking branches whose history
+// includes sha. A branch present both locally and on a remote is listed
+// once, as local. Remote HEAD aliases are skipped.
+func (g Git) BranchesContaining(ctx context.Context, sha string) ([]BranchTip, error) {
+	out, err := g.run(ctx, "for-each-ref", "--contains", sha, "--format=%(refname)%00%(objectname)", "refs/heads", "refs/remotes")
+	if err != nil {
+		return nil, err
+	}
+	var local, remote []BranchTip
+	seen := map[string]bool{}
+	for _, line := range strings.Split(out, "\n") {
+		ref, tip, ok := strings.Cut(line, "\x00")
+		if !ok {
+			continue
+		}
+		b := BranchTip{AtTip: tip == sha}
+		switch {
+		case strings.HasPrefix(ref, "refs/heads/"):
+			b.Name = strings.TrimPrefix(ref, "refs/heads/")
+			local = append(local, b)
+			seen[b.Name] = true
+		case strings.HasPrefix(ref, "refs/remotes/"):
+			_, name, ok := strings.Cut(strings.TrimPrefix(ref, "refs/remotes/"), "/")
+			if !ok || name == "HEAD" {
+				continue
+			}
+			b.Name, b.Remote = name, true
+			remote = append(remote, b)
+		}
+	}
+	for _, b := range remote {
+		if !seen[b.Name] {
+			seen[b.Name] = true
+			local = append(local, b)
+		}
+	}
+	return local, nil
+}
+
+// IsTag reports whether name is a tag in the local repository.
+func (g Git) IsTag(ctx context.Context, name string) bool {
+	_, err := g.run(ctx, "rev-parse", "--verify", "--quiet", "refs/tags/"+name)
+	return err == nil
 }

@@ -30,10 +30,15 @@ const (
 
 // Status is what's local right now.
 type Status struct {
-	Project  string            `json:"project"`
-	Git      *gitx.State       `json:"git,omitempty"`
-	GitErr   string            `json:"git_error,omitempty"`
-	DB       *store.LocalDB    `json:"db"`
+	Project string      `json:"project"`
+	Git     *gitx.State `json:"git,omitempty"`
+	GitErr  string      `json:"git_error,omitempty"`
+	// Code is the checked-out commit as a deploy ID, with its date.
+	Code *CodeRef       `json:"code,omitempty"`
+	DB   *store.LocalDB `json:"db"`
+	// DBCode is the commit that was live when the local DB's backup was
+	// taken, if a probe said.
+	DBCode   *CodeRef          `json:"db_code,omitempty"`
 	Files    *store.LocalFiles `json:"files"`
 	Running  *store.RunningOp  `json:"running"`
 	Warnings []Warning         `json:"warnings"`
@@ -134,6 +139,7 @@ func (a *App) Status(ctx context.Context) (Status, error) {
 		st.GitErr = err.Error()
 	} else {
 		st.Git = &gs
+		st.Code = a.describe(ctx, gs.Head, gs.Branch, "checkout", "")
 	}
 
 	if st.DB, err = a.Store.GetLocalDB(); err != nil {
@@ -147,6 +153,9 @@ func (a *App) Status(ctx context.Context) (Status, error) {
 	}
 
 	if st.DB != nil {
+		if st.DB.BackupSHA != "" {
+			st.DBCode = a.describe(ctx, st.DB.BackupSHA, st.DB.BackupRef, "deploy", st.DB.BackupRelease)
+		}
 		in := MismatchInput{DB: st.DB}
 		if src, ok := a.Cfg.Sources[st.DB.Source]; ok {
 			in.SourceKnown, in.Production = true, src.Production

@@ -22,8 +22,12 @@ type SourceView struct {
 	BackupNotes []string       `json:"backup_notes,omitempty"`
 	// BackupCommit is which commit was live when the latest backup was taken.
 	BackupCommit *probe.Pairing `json:"backup_commit,omitempty"`
+	// BackupCode is BackupCommit as a deploy ID, with the commit's date.
+	BackupCode *CodeRef `json:"backup_code,omitempty"`
 
-	Live     *probe.Result   `json:"live,omitempty"`
+	Live *probe.Result `json:"live,omitempty"`
+	// LiveCode is Live as a deploy ID, with the commit's date.
+	LiveCode *CodeRef        `json:"live_code,omitempty"`
 	LiveErr  string          `json:"live_error,omitempty"`
 	Attempts []probe.Attempt `json:"probe_attempts,omitempty"`
 
@@ -107,6 +111,9 @@ func (a *App) sourceView(ctx context.Context, src *config.Source, head string, f
 		v.Backup = &b
 		if p, _, err := chain.LiveAt(ctx, b.Time, probe.DefaultWindow); err == nil {
 			v.BackupCommit = &p
+			if p.SHA != "" {
+				v.BackupCode = a.describe(ctx, p.SHA, p.Ref, "deploy", p.Release)
+			}
 		} else {
 			v.BackupCommit = &probe.Pairing{At: b.Time, Confidence: probe.ConfidenceUnknown, Reason: err.Error()}
 		}
@@ -120,6 +127,9 @@ func (a *App) sourceView(ctx context.Context, src *config.Source, head string, f
 			return
 		}
 		v.Live = &r
+		if r.SHA != "" {
+			v.LiveCode = a.describe(ctx, r.SHA, r.Ref, "deploy", r.Release)
+		}
 		if head == "" {
 			v.DistanceErr = "local HEAD unknown"
 			return

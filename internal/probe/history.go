@@ -36,6 +36,7 @@ type Pairing struct {
 	At         time.Time  `json:"at"`
 	SHA        string     `json:"sha,omitempty"`
 	Release    string     `json:"release,omitempty"`
+	Ref        string     `json:"ref,omitempty"`
 	Since      time.Time  `json:"since,omitzero"`
 	Confidence Confidence `json:"confidence"`
 	Reason     string     `json:"reason,omitempty"`
@@ -92,6 +93,7 @@ func LiveAt(history []Deployment, t time.Time, window time.Duration) Pairing {
 		At:         t,
 		SHA:        live.SHA,
 		Release:    live.Release,
+		Ref:        live.Ref,
 		Since:      live.LiveAt,
 		Confidence: ConfidenceConfirmed,
 	}
