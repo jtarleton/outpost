@@ -495,6 +495,10 @@ func (a *App) importStream(ctx context.Context, src io.Reader) (sqlfilter.Stats,
 	pr.CloseWithError(errImportStopped)
 	<-done
 	switch {
+	case errors.Is(ferr, sqlfilter.ErrMultipleDatabases):
+		// The filter stopped the stream on purpose; say why rather than
+		// whatever mysql made of the cut-off input.
+		return stats, ferr
 	case ierr != nil:
 		return stats, ierr
 	case ferr != nil && !errors.Is(ferr, errImportStopped):

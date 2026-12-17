@@ -8,6 +8,12 @@
 //   - DEFINER=user@host clauses are removed from views, triggers and routines
 //     (including inside /*!50013 … */ version comments), so objects are owned
 //     by the importing user instead of an Aurora user that doesn't exist here.
+//   - CREATE DATABASE / CREATE SCHEMA, DROP DATABASE and USE, which
+//     `mysqldump --databases` (and --add-drop-database) write, are dropped, so
+//     the tables load into the database the import connects to rather than
+//     the source's own name, which the local user may not create or use. A
+//     dump that switches to a second database is refused (ErrMultipleDatabases):
+//     importing it would mix two databases into one.
 //
 // Data lines (INSERT/REPLACE) are never inspected or rewritten — a row may
 // legitimately contain the text "DEFINER=" — and are streamed through without
@@ -18,6 +24,7 @@ import (
 	"bufio"
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"regexp"
 )
@@ -28,7 +35,12 @@ type Stats struct {
 	StatementsDropped int64 `json:"statements_dropped"`
 	DefinersRemoved   int64 `json:"definers_removed"`
 	Bytes             int64 `json:"bytes"`
+	// SourceDatabase is the name the dump's USE statement selected, if any.
+	SourceDatabase string `json:"source_database,omitempty"`
 }
+
+// ErrMultipleDatabases means the dump holds more than one database.
+var ErrMultipleDatabases = errors.New("the dump holds more than one database (it switches databases with USE); take a dump of the site's database alone")
 
 const (
 	readBuf = 1 << 20 // per-chunk read size
@@ -43,6 +55,10 @@ var (
 	// emptyVersioned is what's left of /*!50017 DEFINER=…*/ once the definer
 	// is gone.
 	emptyVersioned = regexp.MustCompile(`/\*!\d+\s*\*/\s?`)
+	// databaseDDL matches CREATE/DROP DATABASE (or SCHEMA), bare or inside a
+	// version comment as --add-drop-database writes it.
+	databaseDDL = regexp.MustCompile(`(?i)^(?:/\*!\d+\s*)?(?:CREATE|DROP)\s+(?:DATABASE|SCHEMA)\b`)
+	useDatabase = regexp.MustCompile("(?i)^USE\\s+(`[^`]+`|[^\\s;]+)\\s*;")
 )
 
 // Copy filters src into dst until EOF.
@@ -161,6 +177,26 @@ func (f *filter) line(b []byte) error {
 		if !endsStatement(b) {
 			f.skipping = true
 		}
+		return nil
+	}
+
+	if databaseDDL.Match(t) {
+		f.stats.StatementsDropped++
+		if !endsStatement(b) {
+			f.skipping = true
+		}
+		return nil
+	}
+	if m := useDatabase.FindSubmatch(t); m != nil {
+		name := string(bytes.Trim(m[1], "`"))
+		switch f.stats.SourceDatabase {
+		case "":
+			f.stats.SourceDatabase = name
+		case name:
+		default:
+			return fmt.Errorf("%w: %s, then %s", ErrMultipleDatabases, f.stats.SourceDatabase, name)
+		}
+		f.stats.StatementsDropped++
 		return nil
 	}
 

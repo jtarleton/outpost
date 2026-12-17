@@ -35,6 +35,21 @@ func TestFilter(t *testing.T) {
 		{"gtid lowercase",
 			"set @@global.gtid_purged='x:1';\nSELECT 1;\n",
 			"SELECT 1;\n"},
+		{"mysqldump --databases header",
+			"CREATE DATABASE /*!32312 IF NOT EXISTS*/ `d8tarlejh` /*!40100 DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci */;\n\nUSE `d8tarlejh`;\n\nCREATE TABLE `node` (`nid` int);\n",
+			"\n\nCREATE TABLE `node` (`nid` int);\n"},
+		{"add-drop-database",
+			"/*!40000 DROP DATABASE IF EXISTS `site`*/;\nCREATE SCHEMA site;\nUSE site;\nSELECT 1;\n",
+			"SELECT 1;\n"},
+		{"use of the same database again is dropped",
+			"USE `site`;\nSELECT 1;\nUSE `site`;\nSELECT 2;\n",
+			"SELECT 1;\nSELECT 2;\n"},
+		{"data mentioning USE is untouched",
+			"INSERT INTO `t` VALUES ('USE `other`;'),('CREATE DATABASE x;');\n",
+			"INSERT INTO `t` VALUES ('USE `other`;'),('CREATE DATABASE x;');\n"},
+		{"users table is not a USE statement",
+			"CREATE TABLE `users` (`uid` int);\n",
+			"CREATE TABLE `users` (`uid` int);\n"},
 		{"sql_log_bin save, set, restore",
 			"SET @MYSQLDUMP_TEMP_LOG_BIN = @@SESSION.SQL_LOG_BIN;\nSET @@SESSION.SQL_LOG_BIN= 0;\nSELECT 1;\nSET @@SESSION.SQL_LOG_BIN = @MYSQLDUMP_TEMP_LOG_BIN;\n",
 			"SELECT 1;\n"},
@@ -156,5 +171,23 @@ func TestWriteError(t *testing.T) {
 	_, err := Copy(failWriter{}, strings.NewReader("SELECT 1;\n"))
 	if !errors.Is(err, io.ErrClosedPipe) {
 		t.Fatalf("got %v", err)
+	}
+}
+
+func TestSourceDatabase(t *testing.T) {
+	_, st := run(t, "CREATE DATABASE `d8tarlejh`;\nUSE `d8tarlejh`;\nSELECT 1;\n")
+	if st.SourceDatabase != "d8tarlejh" || st.StatementsDropped != 2 {
+		t.Fatalf("stats = %+v", st)
+	}
+}
+
+func TestMultipleDatabasesRefused(t *testing.T) {
+	var out bytes.Buffer
+	_, err := Copy(&out, strings.NewReader("USE `site`;\nSELECT 1;\nUSE `mysql`;\nSELECT 2;\n"))
+	if !errors.Is(err, ErrMultipleDatabases) || !strings.Contains(err.Error(), "site, then mysql") {
+		t.Fatalf("err = %v", err)
+	}
+	if strings.Contains(out.String(), "SELECT 2") {
+		t.Fatalf("wrote past the second USE: %q", out.String())
 	}
 }
