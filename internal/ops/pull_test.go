@@ -581,3 +581,28 @@ func TestPullExtensionCheckProblemsDontBlock(t *testing.T) {
 		})
 	}
 }
+
+// Undo's safety snapshot must not prune away the snapshot being restored,
+// even when it's the oldest one kept.
+func TestUndoToOldestKeptSnapshot(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	f.app.Cfg.Local.Snapshots.Keep = 2
+	for i := 0; i < 2; i++ {
+		if _, err := f.app.Pull(ctx, dbPull(), "cli"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	snaps, _ := f.app.Snapshots()
+	oldest := snaps[len(snaps)-1]
+	op, err := f.app.Undo(ctx, UndoOptions{SnapshotID: oldest.ID, Yes: true}, "cli")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if op.State != string(plan.StateSucceeded) {
+		t.Fatalf("op = %s %q\n%s", op.State, op.Error, stepStates(op))
+	}
+	if got := f.db.db(); got != "-- local dev db\n" {
+		t.Fatalf("restored %q", got)
+	}
+}

@@ -33,19 +33,11 @@ var ErrNoSnapshot = errors.New("no snapshot to restore")
 // `undo --snapshot <id>` — and so a restore that fails halfway is rolled
 // back to that safety snapshot automatically.
 func (a *App) Undo(ctx context.Context, opts UndoOptions, actor string) (*store.Op, error) {
-	if a.Getenv("IS_DDEV_PROJECT") != "true" {
-		return nil, &plan.Refusal{Code: plan.RefuseNotDDEV, Message: "Outpost only runs inside a DDEV project"}
-	}
-	l, err := lock.TryAcquire(a.lockPath())
-	if errors.Is(err, lock.ErrBusy) {
-		return nil, &plan.Refusal{Code: plan.RefuseBusy, Message: "another Outpost operation is running"}
-	} else if err != nil {
+	l, err := a.exclusive()
+	if err != nil {
 		return nil, err
 	}
 	defer l.Release()
-	if _, err := a.Store.MarkInterrupted(); err != nil {
-		return nil, err
-	}
 
 	snap, err := a.undoTarget(opts.SnapshotID)
 	if err != nil {
@@ -83,7 +75,7 @@ func (a *App) Undo(ctx context.Context, opts UndoOptions, actor string) (*store.
 			}
 			r.snapshot = s // rollback target if the restore fails
 			a.Store.SetOpSnapshot(opID, s.ID)
-			return map[string]any{"snapshot": s.ID, "pruned": a.prune()}, nil
+			return map[string]any{"snapshot": s.ID, "pruned": a.prune(snap.ID)}, nil
 		case undoRestore:
 			if err := a.restore(ctx, snap); err != nil {
 				return nil, err
@@ -133,13 +125,8 @@ func (a *App) Snapshots() ([]store.Snapshot, error) { return a.Store.Snapshots()
 // changes are not re-applied automatically, since that can conflict; the
 // note says how.
 func (a *App) UndoCode(ctx context.Context, yes bool, actor string) (*store.Op, error) {
-	if a.Getenv("IS_DDEV_PROJECT") != "true" {
-		return nil, &plan.Refusal{Code: plan.RefuseNotDDEV, Message: "Outpost only runs inside a DDEV project"}
-	}
-	l, err := lock.TryAcquire(a.lockPath())
-	if errors.Is(err, lock.ErrBusy) {
-		return nil, &plan.Refusal{Code: plan.RefuseBusy, Message: "another Outpost operation is running"}
-	} else if err != nil {
+	l, err := a.exclusive()
+	if err != nil {
 		return nil, err
 	}
 	defer l.Release()
@@ -197,6 +184,27 @@ func (a *App) UndoCode(ctx context.Context, yes bool, actor string) (*store.Op, 
 		a.emit(EventNote, fmt.Sprintf("changes stashed before that pull: `git stash apply %s`", gitx.Short(d.Stash)))
 	}
 	return a.finishOp(ctx, opID, name, actor, "undo", "code", state, errMsg, nil)
+}
+
+// exclusive is how an undo starts: refuse outside DDEV, take the operation
+// lock (refusing if another operation holds it), and mark any "running"
+// rows a crash left behind as interrupted, since holding the lock proves
+// they aren't running.
+func (a *App) exclusive() (*lock.Lock, error) {
+	if a.Getenv("IS_DDEV_PROJECT") != "true" {
+		return nil, &plan.Refusal{Code: plan.RefuseNotDDEV, Message: "Outpost only runs inside a DDEV project"}
+	}
+	l, err := lock.TryAcquire(a.lockPath())
+	if errors.Is(err, lock.ErrBusy) {
+		return nil, &plan.Refusal{Code: plan.RefuseBusy, Message: "another Outpost operation is running"}
+	} else if err != nil {
+		return nil, err
+	}
+	if _, err := a.Store.MarkInterrupted(); err != nil {
+		l.Release()
+		return nil, err
+	}
+	return l, nil
 }
 
 // ErrNoCheckout means no code pull has run.

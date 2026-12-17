@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -661,15 +662,17 @@ func (a *App) snapshot(ctx context.Context, opID int64, opName string) (*store.S
 	return &s, nil
 }
 
-// prune deletes all but the newest `keep` snapshots.
-func (a *App) prune() []int64 {
+// prune deletes all but the newest Keep snapshots. Snapshots in protect are
+// never deleted: undo passes the one it's about to restore, which may be the
+// oldest kept.
+func (a *App) prune(protect ...int64) []int64 {
 	snaps, err := a.Store.Snapshots()
 	if err != nil {
 		return nil
 	}
 	var pruned []int64
 	for i, s := range snaps {
-		if i < a.Cfg.Local.Snapshots.Keep {
+		if i < a.Cfg.Local.Snapshots.Keep || slices.Contains(protect, s.ID) {
 			continue
 		}
 		if err := os.Remove(StatePath(a.Root, s.Path)); err != nil && !errors.Is(err, os.ErrNotExist) {
