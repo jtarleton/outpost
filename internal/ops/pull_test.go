@@ -115,6 +115,14 @@ func TestPullDBHappyPath(t *testing.T) {
 
 func TestPullLogsAreRedacted(t *testing.T) {
 	f := newFixture(t)
+	getenv := f.app.Getenv
+	keys := map[string]string{"LIVE_RELAY_PUBLISH_KEY": "relay-test-publish-key", "LIVE_RELAY_TOKEN_KEY": "relay-test-token-key"}
+	f.app.Getenv = func(name string) string {
+		if key, ok := keys[name]; ok {
+			return key
+		}
+		return getenv(name)
+	}
 	if _, err := f.app.Pull(context.Background(), dbPull(), "cli"); err != nil {
 		t.Fatal(err)
 	}
@@ -122,10 +130,16 @@ func TestPullLogsAreRedacted(t *testing.T) {
 	if len(logs) == 0 {
 		t.Fatal("no log events")
 	}
+	sawRelayLog := false
 	for _, l := range logs {
-		if line := l.(LogEvent).Line; strings.Contains(line, "ghtoken-secret") {
-			t.Fatalf("secret in log: %q", line)
+		line := l.(LogEvent).Line
+		if strings.Contains(line, "ghtoken-secret") || strings.Contains(line, "relay-test-") {
+			t.Fatalf("credential exposed in log: %q", line)
 		}
+		sawRelayLog = sawRelayLog || line == "relay credentials: [redacted] [redacted]"
+	}
+	if !sawRelayLog {
+		t.Fatal("expected redacted Live Relay credentials in the test subprocess output")
 	}
 }
 

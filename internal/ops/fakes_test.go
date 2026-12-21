@@ -125,6 +125,7 @@ func (f *fakeTarget) Drush(_ context.Context, log io.Writer, args ...string) err
 	defer f.mu.Unlock()
 	f.drush = append(f.drush, args)
 	fmt.Fprintf(log, "drush %s\nusing token ghtoken-secret\n", strings.Join(args, " "))
+	fmt.Fprintln(log, "relay credentials: relay-test-publish-key relay-test-token-key")
 	if err := f.fail("drush:" + args[0]); err != nil {
 		return err
 	}

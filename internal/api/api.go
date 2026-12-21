@@ -56,6 +56,8 @@ type Server struct {
 	secret  string
 	origins map[string]bool
 	now     func() time.Time
+	// eventTransport advertises optional Live Relay delivery to dashboards.
+	eventTransport string
 
 	// base outlives requests: operations started over HTTP keep running
 	// after the 202, and stop (rolling back) only when the daemon shuts down.
@@ -74,8 +76,9 @@ type Options struct {
 	Secret string
 	// Hostnames are the project's DDEV hostnames (DDEV_HOSTNAME, comma
 	// separated); CORS admits https://<host> and https://<host>:8766.
-	Hostnames []string
-	Now       func() time.Time
+	Hostnames      []string
+	Now            func() time.Time
+	EventTransport string
 }
 
 // New wires a server. base is the daemon's lifetime context.
@@ -87,6 +90,7 @@ func New(base context.Context, app *ops.App, hub *events.Hub, o Options) (*Serve
 		app: app, hub: hub, secret: o.Secret, base: base,
 		origins: map[string]bool{}, tokens: map[string]time.Time{},
 		now: o.Now, heartbeat: heartbeatEvery,
+		eventTransport: o.EventTransport,
 	}
 	if s.now == nil {
 		s.now = time.Now
@@ -209,8 +213,18 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 
 // --- read endpoints ---
 
+type statusResponse struct {
+	ops.Status
+	EventTransport string `json:"event_transport,omitempty"`
+}
+
+func (s *Server) currentStatus(ctx context.Context) (statusResponse, error) {
+	status, err := s.app.Status(ctx)
+	return statusResponse{Status: status, EventTransport: s.eventTransport}, err
+}
+
 func (s *Server) status(w http.ResponseWriter, r *http.Request) {
-	st, err := s.app.Status(r.Context())
+	st, err := s.currentStatus(r.Context())
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
 		return
@@ -385,7 +399,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	// hello carries full state when the client is new or lost events; it
 	// has no id, so it doesn't move the client's Last-Event-ID.
 	if after == 0 || sub.Gap {
-		st, err := s.app.Status(r.Context())
+		st, err := s.currentStatus(r.Context())
 		hello := map[string]any{"last_id": s.hub.LastID(), "gap": sub.Gap}
 		if err == nil {
 			hello["status"] = st

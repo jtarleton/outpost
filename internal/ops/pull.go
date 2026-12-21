@@ -722,7 +722,10 @@ func (p *progressReader) final() { p.report(p.n, p.total) }
 // secrets lists values that must never appear in logs: the env vars the
 // config points at, plus the usual credential variables.
 func (a *App) secrets() []string {
-	names := []string{"AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_ACCESS_KEY_ID", "GITHUB_TOKEN"}
+	names := []string{
+		"AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_ACCESS_KEY_ID", "GITHUB_TOKEN",
+		"LIVE_RELAY_PUBLISH_KEY", "LIVE_RELAY_TOKEN_KEY",
+	}
 	for _, s := range a.Cfg.Sources {
 		for _, p := range s.Version {
 			if p.TokenEnv != "" {

@@ -52,7 +52,16 @@ func runServe(ctx context.Context, app *ops.App, args []string, d deps) int {
 	app.Emit = hub.Publish
 	srvCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	h, err := api.New(srvCtx, app, hub, api.Options{Secret: secret, Hostnames: api.Hostnames(d.getenv("DDEV_HOSTNAME"))})
+	opts := api.Options{Secret: secret, Hostnames: api.Hostnames(d.getenv("DDEV_HOSTNAME"))}
+	forwarder, err := events.NewRelayPublisher(srvCtx, d.getenv("OUTPOST_LIVE_RELAY_URL"), d.getenv("LIVE_RELAY_PUBLISH_KEY"), d.stderr)
+	if err != nil {
+		fmt.Fprintf(d.stderr, "outpost: Live Relay is disabled: %s\n", err)
+	} else if forwarder != nil {
+		defer forwarder.Close()
+		app.Emit = forwarder.Emit(hub)
+		opts.EventTransport = "live_relay"
+	}
+	h, err := api.New(srvCtx, app, hub, opts)
 	if err != nil {
 		fmt.Fprintln(d.stderr, err)
 		return 1

@@ -297,8 +297,17 @@ func TestPullCommandUsage(t *testing.T) {
 }
 
 func TestServe(t *testing.T) {
+	t.Run("legacy", func(t *testing.T) { testServe(t, "") })
+	t.Run("Live Relay sidecar", func(t *testing.T) { testServe(t, "live_relay") })
+}
+
+func testServe(t *testing.T, eventTransport string) {
+	t.Helper()
 	h := newProject(t)
 	h.env["DDEV_HOSTNAME"] = "example.ddev.site"
+	if eventTransport != "" {
+		h.env["LIVE_RELAY_PUBLISH_KEY"] = "test-publish-key"
+	}
 	addrc := make(chan string, 1)
 	h.listen = func(string) (net.Listener, error) {
 		ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -308,6 +317,7 @@ func TestServe(t *testing.T) {
 		return ln, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	done := make(chan int, 1)
 	errBuf := &syncBuffer{}
 	go func() {
@@ -343,9 +353,21 @@ func TestServe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var status map[string]json.RawMessage
+	decodeErr := json.NewDecoder(resp.Body).Decode(&status)
 	resp.Body.Close()
 	if resp.StatusCode != 200 {
 		t.Fatalf("status %d", resp.StatusCode)
+	}
+	if decodeErr != nil {
+		t.Fatal(decodeErr)
+	}
+	if eventTransport == "" {
+		if _, ok := status["event_transport"]; ok {
+			t.Fatal("legacy status advertised an event transport")
+		}
+	} else if string(status["event_transport"]) != `"`+eventTransport+`"` {
+		t.Fatalf("status advertised event transport %s, want %s", status["event_transport"], eventTransport)
 	}
 
 	cancel()

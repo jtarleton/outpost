@@ -35,8 +35,25 @@ refusal under `refusal`. Nothing has changed when you get a 409.
 | `POST /api/token` | | `{"token","expires_at","scope":"events:read"}` |
 | `GET /events` | `Last-Event-ID` header or `?last_event_id=` | SSE |
 
-An operation started over HTTP keeps running after the 202. Follow it on
-`/events`. If the daemon stops mid-import, the pull rolls back before it exits.
+An operation started over HTTP keeps running after the 202. If the daemon
+stops mid-import, the pull rolls back before it exits.
+
+### Live Relay
+
+When the DDEV web container has `LIVE_RELAY_PUBLISH_KEY`, outpostd sends the
+same `op.*` events to the Live Relay sidecar at `http://live-relay:8090/publish`.
+The events use the private `outpost:events` channel. The Drupal dashboard
+can discover the transport from `event_transport: "live_relay"` in
+`GET /api/status`. Both the command API and the `/events` stream remain
+available for clients using the original protocol.
+
+Set `OUTPOST_LIVE_RELAY_URL` in the web container to override the hub URL or
+set it to `off` to disable forwarding. The URL can point at the hub root or
+`/publish`. Plain HTTP is accepted for the DDEV service and loopback. Use a
+private hub for this project because the channel contains operation logs.
+Forwarding runs in the background and batches queued events during bursts.
+If its queue fills or a publish fails, outpostd logs the missed delivery and
+continues the operation.
 
 ## Events
 

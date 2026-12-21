@@ -47,6 +47,10 @@ func New(size int) *Hub {
 // Publish records and fans out an event. Data that can't be marshalled is
 // published as null rather than dropped, so ids stay contiguous.
 func (h *Hub) Publish(name string, data any) {
+	h.publish(name, data, nil)
+}
+
+func (h *Hub) publish(name string, data any, forward func(Event)) {
 	b, err := json.Marshal(data)
 	if err != nil {
 		b = []byte("null")
@@ -69,6 +73,9 @@ func (h *Hub) Publish(name string, data any) {
 			delete(h.subs, s)
 			close(s.ch)
 		}
+	}
+	if forward != nil {
+		forward(ev)
 	}
 }
 
